@@ -51,7 +51,7 @@ export function validateTimeout(value: number): void {
   }
 }
 
-/** Shared lifecycle; use each runtime's native process and signal primitives. */
+/** Shared lifecycle for the CLI and programmatic API. */
 export function spawnServer(
   args: readonly string[],
   options: SpawnOptions = {},
@@ -62,57 +62,30 @@ export function spawnServer(
   // session so the relay below delivers each signal exactly once.
   const detached = forward && !windows;
   const binary = resolveBinary();
-  const cleanup = () => {
-    try {
-      binary.cleanup();
-    } catch (error) {
-      // A leftover temporary copy must not replace the server's exit status.
-      console.error(
-        `Warning: could not remove the temporary server copy: ${
-          error instanceof Error ? error.message : error
-        }`,
-      );
-    }
-  };
   let pid: number | undefined;
   let wait: Promise<number>;
   let kill: (signal: Signal) => void;
-  const deno = typeof Deno !== "undefined";
   try {
-    if (deno) {
-      const child = new Deno.Command(binary.path, {
-        args: [...args],
-        stdin: "inherit",
-        stdout: "inherit",
-        stderr: "inherit",
-        detached,
-      }).spawn();
-      pid = child.pid;
-      wait = child.status.then((status) => status.code);
-      kill = (signal) => child.kill(signal);
-    } else {
-      const child = spawn(binary.path, [...args], {
-        stdio: "inherit",
-        shell: false,
-        detached,
-      });
-      pid = child.pid;
-      wait = new Promise((resolve, reject) => {
-        child.once("error", reject);
-        child.once(
-          "exit",
-          (code, signal) =>
-            resolve(
-              code ?? 128 + (signal ? constants.signals[signal] ?? 1 : 1),
-            ),
-        );
-      });
-      kill = (signal) => {
-        child.kill(signal);
-      };
-    }
+    const child = spawn(binary, [...args], {
+      stdio: "inherit",
+      shell: false,
+      detached,
+    });
+    pid = child.pid;
+    wait = new Promise((resolve, reject) => {
+      child.once("error", reject);
+      child.once(
+        "exit",
+        (code, signal) =>
+          resolve(
+            code ?? 128 + (signal ? constants.signals[signal] ?? 1 : 1),
+          ),
+      );
+    });
+    kill = (signal) => {
+      child.kill(signal);
+    };
   } catch (error) {
-    cleanup();
     throw new Error(
       `Unable to start Telegram Bot API: ${
         error instanceof Error ? error.message : error
@@ -127,8 +100,8 @@ export function spawnServer(
   const signalChild = (signal: Signal) => {
     if (settled) return;
     try {
-      // Windows has no deliverable termination signals; both runtimes map
-      // SIGKILL to TerminateProcess.
+      // Windows has no deliverable termination signals; Node maps SIGKILL to
+      // TerminateProcess.
       kill(windows ? "SIGKILL" : signal);
       if (["SIGINT", "SIGTERM", "SIGQUIT", "SIGKILL"].includes(signal)) {
         quitSent = true;
@@ -157,16 +130,13 @@ export function spawnServer(
     }
   }
   for (const [signal, listener] of listeners) {
-    if (deno) Deno.addSignalListener(signal, listener);
-    else process.on(signal, listener);
+    process.on(signal, listener);
   }
   // If the host exits first, ask the server to shut down gracefully by itself.
-  // Deno.exit() fires only "unload", not Node's "exit" event.
   const onExit = () => {
     if (!quitSent) signalChild("SIGTERM");
   };
-  if (deno) globalThis.addEventListener("unload", onExit);
-  else process.on("exit", onExit);
+  process.on("exit", onExit);
   const exited = wait.catch((error: Error) => {
     throw new Error(`Unable to start Telegram Bot API: ${error.message}`, {
       cause: error,
@@ -175,12 +145,9 @@ export function spawnServer(
     settled = true;
     clearTimeout(forceTimer);
     for (const [signal, listener] of listeners) {
-      if (deno) Deno.removeSignalListener(signal, listener);
-      else process.off(signal, listener);
+      process.off(signal, listener);
     }
-    if (deno) globalThis.removeEventListener("unload", onExit);
-    else process.off("exit", onExit);
-    cleanup();
+    process.off("exit", onExit);
   });
   void exited.catch(() => {});
   return {

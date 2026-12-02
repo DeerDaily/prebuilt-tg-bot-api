@@ -8,14 +8,12 @@ limitations belong in the [README](README.md).
 ## First public release
 
 - [x] Bootstrap npm package entries and configure staging-only trusted
-      publishers, the GitHub release environment, and the JSR repository link
-      described in
+      publishers and the GitHub release environment described in
       [first-time maintainer setup](RELEASING.md#first-time-maintainer-setup).
-- [ ] Exercise the OIDC staging/approval flow on `main`. Private npm 2FA and JSR
-      scope restrictions are maintainer-reported; the public/API audit cannot
+- [ ] Exercise the OIDC staging/approval flow on `main`. Private npm 2FA
+      settings are maintainer-reported; the public/API audit cannot
       independently verify those settings.
-- [ ] Publish the native packages, resolve and commit the public npm integrity
-      records in `deno.lock`, and publish the launcher to JSR and npm using the
+- [ ] Publish the native packages and publish the launcher to npm using the
       release procedure. Then remove the pending-publication notes from both
       READMEs and update the architecture decision's status.
 
@@ -59,8 +57,8 @@ and
 - [ ] Record exact dependency inputs and archive inventories with releases.
 - [ ] Publish security rebuilds under `-build.N` and advance the launcher's
       exact binary pin when adopting them. Users must upgrade the binary package
-      and regenerate standalone launchers; OS library updates cannot replace
-      embedded code.
+      through a launcher release; OS library updates cannot replace embedded
+      code.
 
 ## Diagnostics and broader verification
 
@@ -68,8 +66,7 @@ and
       and preserve original release artifacts. Current packages are stripped; a
       later rebuild cannot be assumed to match old crash addresses.
 - [ ] Add clean-host TLS, DNS, and sustained-load tests beyond startup, package
-      selection, supported Deno compilation targets, and optional credentialed
-      HTTP responses.
+      selection, and optional credentialed HTTP responses.
 - [ ] Pin build inputs where practical. Floating package-manager inputs mean the
       current recipes are not byte-for-byte reproducible.
 
@@ -83,6 +80,3 @@ and
       test on the older OS. Lowering the executable's deployment target alone
       does not make Homebrew dependency bottles compatible. Preserve CI's
       rejection of linker warnings about newer dependency targets.
-- [ ] Revisit standalone Alpine support when Deno supplies musl runtimes. See
-      [Deno's target list](https://docs.deno.com/runtime/reference/cli/compile/#supported-targets).
-      Alpine currently uses native Node.

@@ -1,15 +1,19 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
 import { bump, validatePin } from "./bump-upstream.ts";
 import { checkVersions } from "./check-versions.ts";
-import { validateVersionAdvance, versionParts } from "./versions.ts";
 import { targets } from "./targets.ts";
-import { dirname, join } from "node:path";
+import { validateVersionAdvance, versionParts } from "./versions.ts";
 
-Deno.test(
-  "release metadata and static dependency pin stay in sync",
+test(
+  "release metadata and launcher dependency pin stay in sync",
   () => checkVersions(),
 );
-Deno.test("upstream pins reject moving references and platform versions", () => {
+
+test("upstream pins reject moving references and platform versions", () => {
   const sha = "a".repeat(40);
   validatePin(sha, "10.3.0", null);
   validatePin(sha, "10.3.0-build.2", "v10.3");
@@ -18,7 +22,7 @@ Deno.test("upstream pins reject moving references and platform versions", () => 
   assert.throws(() => validatePin(sha, "latest", null));
 });
 
-Deno.test("version validation rejects malformed numbers and mismatched tags", () => {
+test("version validation rejects malformed numbers and mismatched tags", () => {
   const sha = "a".repeat(40);
   for (const version of ["01.2.3", "1.02.3", "1.2.03", "10.3.0-build.01"]) {
     assert.throws(() => validatePin(sha, version, null));
@@ -27,7 +31,7 @@ Deno.test("version validation rejects malformed numbers and mismatched tags", ()
   validatePin(sha, "10.3.0-build.2", "v10.3");
 });
 
-Deno.test("version advancement rejects rollback while preserving release rebuilds", () => {
+test("version advancement rejects rollback while preserving release rebuilds", () => {
   for (
     const [old, next] of [["10.3.0", "10.2.9"], [
       "10.3.0-build.2",
@@ -46,21 +50,21 @@ Deno.test("version advancement rejects rollback while preserving release rebuild
 
 const bumpFiles = [
   "upstream.json",
-  "deno.local.json",
   "packages/launcher/src/binary.ts",
-  "packages/launcher/deno.json",
+  "packages/launcher/package.json",
   ...[...targets, "meta"].map((target) =>
     `packages/binaries/${target}/package.json`
   ),
 ];
+
 async function bumpFixture() {
-  const root = await Deno.makeTempDir({ prefix: "bot-api-bump-" });
+  const root = await fs.mkdtemp(join(tmpdir(), "bot-api-bump-"));
   for (const file of bumpFiles) {
     const destination = join(root, file);
-    await Deno.mkdir(dirname(destination), { recursive: true });
-    await Deno.copyFile(file, destination);
+    await fs.mkdir(dirname(destination), { recursive: true });
+    await fs.copyFile(file, destination);
   }
-  const pin = JSON.parse(await Deno.readTextFile(join(root, "upstream.json")));
+  const pin = JSON.parse(await fs.readFile(join(root, "upstream.json"), "utf8"));
   const [major, minor] = versionParts(pin.version).base;
   // The watcher runs these tests after updating the checkout's upstream pin.
   return {
@@ -69,74 +73,94 @@ async function bumpFixture() {
     tag: `v${major}.${minor + 1n}`,
   };
 }
+
 async function snapshot(root: string): Promise<string[]> {
   return await Promise.all(
-    bumpFiles.map((file) => Deno.readTextFile(join(root, file))),
+    bumpFiles.map((file) => fs.readFile(join(root, file), "utf8")),
   );
 }
 
-Deno.test("a missing source pin or local mapping leaves every bump file untouched", async () => {
-  for (const file of ["packages/launcher/src/binary.ts", "deno.local.json"]) {
+test("a missing source import or launcher dependency pin leaves every bump file untouched", async () => {
+  for (
+    const [file, find, replace] of [
+      [
+        "packages/launcher/src/binary.ts",
+        "@deerdaily/bot-api-binaries",
+        "@invalid/missing",
+      ],
+      [
+        "packages/launcher/package.json",
+        '"@deerdaily/bot-api-binaries"',
+        '"@invalid/missing"',
+      ],
+    ] as const
+  ) {
     const { root, version, tag } = await bumpFixture();
     try {
       const path = join(root, file);
-      await Deno.writeTextFile(
+      await fs.writeFile(
         path,
-        (await Deno.readTextFile(path)).replace(
-          "npm:@deerdaily/bot-api-binaries@",
-          "npm:@invalid/missing@",
-        ),
+        (await fs.readFile(path, "utf8")).replace(find, replace),
+        "utf8",
       );
       const before = await snapshot(root);
       await assert.rejects(() => bump("b".repeat(40), version, tag, root));
       assert.deepEqual(await snapshot(root), before);
     } finally {
-      await Deno.remove(root, { recursive: true });
+      await fs.rm(root, { recursive: true, force: true });
     }
   }
 });
 
-Deno.test("a bump preserves the local mapping and validates even the no-op path", async () => {
+test("a bump updates launcher metadata and validates even the no-op path", async () => {
   const { root, version, tag } = await bumpFixture();
   try {
-    const path = join(root, "deno.local.json");
-    const config = JSON.parse(await Deno.readTextFile(path));
-    const oldSpecifier = Object.keys(config.imports)[0];
-    config.imports[oldSpecifier] = "./custom-fixture.js";
-    await Deno.writeTextFile(path, JSON.stringify(config));
+    const launcherPath = join(root, "packages/launcher/package.json");
+    const beforeLauncher = JSON.parse(await fs.readFile(launcherPath, "utf8"));
     await bump("b".repeat(40), version, tag, root);
     await checkVersions(root);
+    const afterLauncher = JSON.parse(await fs.readFile(launcherPath, "utf8"));
     assert.equal(
-      JSON.parse(await Deno.readTextFile(path))
-        .imports[`npm:@deerdaily/bot-api-binaries@${version}`],
-      "./custom-fixture.js",
+      afterLauncher.dependencies["@deerdaily/bot-api-binaries"],
+      version,
     );
+    assert.notEqual(afterLauncher.version, beforeLauncher.version);
     const once = await snapshot(root);
     await bump("b".repeat(40), version, tag, root);
     assert.deepEqual(await snapshot(root), once);
     const metaPath = join(root, "packages/binaries/meta/package.json");
-    const meta = JSON.parse(await Deno.readTextFile(metaPath));
+    const meta = JSON.parse(await fs.readFile(metaPath, "utf8"));
     meta.version = "9.0.0";
-    await Deno.writeTextFile(metaPath, JSON.stringify(meta));
+    await fs.writeFile(metaPath, JSON.stringify(meta), "utf8");
     await assert.rejects(() => bump("b".repeat(40), version, tag, root));
   } finally {
-    await Deno.remove(root, { recursive: true });
+    await fs.rm(root, { recursive: true, force: true });
   }
 });
 
-Deno.test("a mid-bump write failure rolls back already updated files", async () => {
+test("a mid-bump write failure rolls back already updated files", async (t) => {
   const { root, version } = await bumpFixture();
   const before = await snapshot(root);
-  const write = Deno.writeTextFile;
+  const originalWrite = fs.writeFile;
   let failed = false;
-  try {
-    Deno.writeTextFile = async (path, data, options) => {
-      if (String(path) === join(root, "deno.local.json") && !failed) {
+  t.mock.method(
+    fs,
+    "writeFile",
+    async (
+      path: Parameters<typeof fs.writeFile>[0],
+      data: Parameters<typeof fs.writeFile>[1],
+      options?: Parameters<typeof fs.writeFile>[2],
+    ) => {
+      if (
+        String(path) === join(root, "packages/launcher/package.json") && !failed
+      ) {
         failed = true;
         throw new Error("simulated disk failure");
       }
-      await write(path, data, options);
-    };
+      return await originalWrite(path, data, options);
+    },
+  );
+  try {
     await assert.rejects(
       () => bump("b".repeat(40), version, null, root),
       /Version bump failed/,
@@ -144,28 +168,7 @@ Deno.test("a mid-bump write failure rolls back already updated files", async () 
     assert.ok(failed);
     assert.deepEqual(await snapshot(root), before);
   } finally {
-    Deno.writeTextFile = write;
-    await Deno.remove(root, { recursive: true });
-  }
-});
-
-Deno.test("empty local import targets fail validation before a version bump writes", async () => {
-  for (const target of ["", "   "]) {
-    const { root, version } = await bumpFixture();
-    try {
-      const path = join(root, "deno.local.json");
-      const config = JSON.parse(await Deno.readTextFile(path));
-      config.imports[Object.keys(config.imports)[0]] = target;
-      await Deno.writeTextFile(path, JSON.stringify(config));
-      const before = await snapshot(root);
-      await assert.rejects(() => checkVersions(root), /non-empty/);
-      await assert.rejects(
-        () => bump("b".repeat(40), version, null, root),
-        /non-empty/,
-      );
-      assert.deepEqual(await snapshot(root), before);
-    } finally {
-      await Deno.remove(root, { recursive: true });
-    }
+    t.mock.restoreAll();
+    await fs.rm(root, { recursive: true, force: true });
   }
 });

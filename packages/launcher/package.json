@@ -1,0 +1,39 @@
+{
+  "name": "@deerdaily/bot-api",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "Zero-install launcher for the official native Telegram Bot API server",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "bot-api": "./cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./mod.d.ts",
+      "default": "./mod.js"
+    },
+    "./api": {
+      "types": "./mod.d.ts",
+      "default": "./mod.js"
+    }
+  },
+  "files": [
+    "*.js",
+    "*.d.ts",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "@deerdaily/bot-api-binaries": "10.3.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/KnightNiwrem/prebuilt-tg-bot-api.git",
+    "directory": "packages/launcher"
+  }
+}

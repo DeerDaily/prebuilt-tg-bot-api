@@ -1,8 +1,9 @@
-import { appendFile } from "node:fs/promises";
+import { appendFile, readFile } from "node:fs/promises";
+import process from "node:process";
 import { bump } from "./bump-upstream.ts";
 import { command } from "./command.ts";
 
-const pin = JSON.parse(await Deno.readTextFile("upstream.json"));
+const pin = JSON.parse(await readFile("upstream.json", "utf8"));
 const api = async (path: string) =>
   JSON.parse(await command("gh", ["api", `repos/${pin.repository}/${path}`]));
 const tags = JSON.parse(
@@ -55,6 +56,6 @@ if (compare(version, pin.version.split("-")[0]) <= 0) {
   console.log(`No newer upstream version (pinned ${pin.version}).`);
 } else {
   await bump(ref, version, tag);
-  const output = Deno.env.get("GITHUB_OUTPUT");
+  const output = process.env.GITHUB_OUTPUT;
   if (output) await appendFile(output, `version=${version}\nchanged=true\n`);
 }

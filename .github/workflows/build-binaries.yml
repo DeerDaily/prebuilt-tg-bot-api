@@ -23,13 +23,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          deno-version: v2.9.6
+          node-version: 24
       - env:
           GH_TOKEN: ${{ github.token }}
           NATIVE_RUN_ID: ${{ inputs.native_run_id }}
-        run: deno run -A scripts/verify-reuse.ts "$NATIVE_RUN_ID"
+        run: node scripts/verify-reuse.ts "$NATIVE_RUN_ID"
   reuse:
     needs: verify-reuse
     strategy:

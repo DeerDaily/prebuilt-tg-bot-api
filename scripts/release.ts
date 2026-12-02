@@ -24,6 +24,7 @@ export interface Release {
   runId: string;
   attempt: string;
   buildRunId?: string;
+  binaryVersion?: string;
   assets: Record<string, string>;
   packages: ReleasePackage[];
 }
@@ -103,7 +104,17 @@ export function validateRelease(value: unknown): asserts value is Release {
   assert.match(release.commit, /^[a-f0-9]{40}$/);
   numericId(release.runId);
   numericId(release.attempt);
-  if (release.kind === "binaries") numericId(release.buildRunId!);
+  if (release.kind === "binaries") {
+    numericId(release.buildRunId!);
+    assert.equal(release.binaryVersion, undefined);
+  } else {
+    assert.equal(release.buildRunId, undefined);
+    assert.match(
+      release.binaryVersion ?? "",
+      binaryVersionPattern,
+      "Launcher release must record its exact binary dependency version",
+    );
+  }
   assert.ok(release.assets && typeof release.assets === "object");
   for (const [filename, digest] of Object.entries(release.assets)) {
     assert.match(filename, /^[a-zA-Z0-9._-]+$/);
@@ -169,11 +180,15 @@ export async function publicVersion(
   if (!response.ok) {
     throw new Error(`Registry lookup failed: ${response.status}`);
   }
-  const body = await response.json();
+  const body = await response.json() as {
+    name?: unknown;
+    version?: unknown;
+    dist?: { integrity?: unknown };
+  };
   assert.equal(body.name, pkg.name);
   assert.equal(body.version, pkg.version);
   assert.equal(typeof body.dist?.integrity, "string");
-  return body;
+  return body as { name: string; version: string; dist: { integrity: string } };
 }
 export function assertPublishedIntegrity(
   pkg: ReleasePackage,
@@ -233,6 +248,22 @@ export async function requireApprovalDependencies(
     for (const dependency of release.packages.slice(0, -1)) {
       assertPublishedIntegrity(dependency, await lookup(dependency));
     }
+  }
+}
+
+/** Require all eight pinned binary packages to be public on npm before staging or approving a launcher. */
+export async function requirePublicBinaries(
+  version: string,
+  lookup: (
+    pkg: Pick<ReleasePackage, "name" | "version">,
+  ) => ReturnType<typeof publicVersion> = publicVersion,
+): Promise<void> {
+  assert.match(version, binaryVersionPattern);
+  for (const name of packageNames("binaries")) {
+    assert.ok(
+      await lookup({ name, version }),
+      `Missing public binary dependency: ${name}@${version}`,
+    );
   }
 }
 

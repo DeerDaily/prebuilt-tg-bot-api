@@ -17,13 +17,17 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
-        with:
-          deno-version: v2.9.6
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
-      - run: deno task verify
-      - run: deno task versions
-      - name: Validate JSR package against unpublished dependency fixtures
-        run: deno run -A scripts/check-package.ts
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run verify
+      - run: npm run versions
+      - name: Validate npm package against unpublished dependency fixtures
+        run: npm run check-package
+      - name: Verify built launcher on Node 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - run: node --test scripts/node-launcher-test.mjs

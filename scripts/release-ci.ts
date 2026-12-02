@@ -1,9 +1,20 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import {
+  appendFile,
+  copyFile,
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { resolve } from "node:path";
+import process from "node:process";
 import { assemble, type PackedPackage } from "./assemble.ts";
 import { checkVersions } from "./check-versions.ts";
-import { command } from "./command.ts";
+import { command, isMain } from "./command.ts";
 import {
   checkReleaseVersions,
   readRelease,
@@ -21,6 +32,7 @@ import {
   type ReleaseKind,
   releaseKind,
   repository,
+  requirePublicBinaries,
   stagePackages,
   validateRelease,
   validateReleaseCommit,
@@ -31,30 +43,31 @@ const bundle = "dist/release-bundle";
 const metadata = "dist/release-metadata";
 
 function context(): { commit: string; runId: string; attempt: string } {
-  assert.equal(Deno.env.get("CI"), "true", "Artifact handling is CI-only");
-  assert.equal(Deno.env.get("GITHUB_ACTIONS"), "true");
-  assert.equal(Deno.env.get("GITHUB_REPOSITORY"), repository);
-  assert.equal(Deno.env.get("GITHUB_REF"), "refs/heads/main");
-  assert.equal(Deno.env.get("GITHUB_EVENT_NAME"), "workflow_dispatch");
-  for (const key of ["NPM_TOKEN", "NODE_AUTH_TOKEN", "JSR_TOKEN"]) {
-    assert.ok(!Deno.env.get(key), `${key} must not be passed to release jobs`);
+  assert.equal(process.env.CI, "true", "Artifact handling is CI-only");
+  assert.equal(process.env.GITHUB_ACTIONS, "true");
+  assert.equal(process.env.GITHUB_REPOSITORY, repository);
+  assert.equal(process.env.GITHUB_REF, "refs/heads/main");
+  assert.equal(process.env.GITHUB_EVENT_NAME, "workflow_dispatch");
+  for (const key of ["NPM_TOKEN", "NODE_AUTH_TOKEN"]) {
+    assert.ok(!process.env[key], `${key} must not be passed to release jobs`);
   }
-  const commit = Deno.env.get("GITHUB_SHA")!;
-  validateReleaseCommit(Deno.env.get("EXPECTED_SHA")!, commit);
+  const commit = process.env.GITHUB_SHA!;
+  validateReleaseCommit(process.env.EXPECTED_SHA!, commit);
   assert.match(commit, /^[a-f0-9]{40}$/);
   return {
     commit,
-    runId: numericId(Deno.env.get("GITHUB_RUN_ID")!),
-    attempt: numericId(Deno.env.get("GITHUB_RUN_ATTEMPT")!),
+    runId: numericId(process.env.GITHUB_RUN_ID!),
+    attempt: numericId(process.env.GITHUB_RUN_ATTEMPT!),
   };
 }
 
 async function save(release: Release): Promise<void> {
   validateRelease(release);
-  await Deno.mkdir(metadata, { recursive: true });
-  await Deno.writeTextFile(
+  await mkdir(metadata, { recursive: true });
+  await writeFile(
     `${metadata}/release.json`,
     JSON.stringify(release, null, 2) + "\n",
+    "utf8",
   );
 }
 
@@ -63,11 +76,11 @@ async function verifyBundle(release: Release): Promise<void> {
   for (const pkg of release.packages) {
     verifyTarball(
       pkg,
-      await Deno.readFile(`${bundle}/packages/${pkg.filename}`),
+      await readFile(`${bundle}/packages/${pkg.filename}`),
     );
   }
   for (const [name, digest] of Object.entries(release.assets)) {
-    const bytes = await Deno.readFile(`${bundle}/assets/${name}`);
+    const bytes = await readFile(`${bundle}/assets/${name}`);
     assert.equal(
       createHash("sha256").update(bytes).digest("hex"),
       digest,
@@ -86,12 +99,12 @@ async function prepare(kind: ReleaseKind): Promise<void> {
     assets: {},
   };
   await checkVersions();
-  await Deno.mkdir(`${bundle}/packages`, { recursive: true });
+  await mkdir(`${bundle}/packages`, { recursive: true });
   let packed: PackedPackage[];
   if (kind === "binaries") {
-    release.buildRunId = numericId(Deno.env.get("BUILD_RUN_ID")!);
+    release.buildRunId = numericId(process.env.BUILD_RUN_ID!);
     await assemble();
-    packed = JSON.parse(await Deno.readTextFile("dist/packages.json"));
+    packed = JSON.parse(await readFile("dist/packages.json", "utf8"));
     await command("tar", [
       "-czf",
       "dist/release/LICENSES.tar.gz",
@@ -99,18 +112,25 @@ async function prepare(kind: ReleaseKind): Promise<void> {
       "dist/release",
       "LICENSES",
     ]);
-    await Deno.remove("dist/release/LICENSES", { recursive: true });
-    await Deno.rename("dist/release", `${bundle}/assets`);
-    for await (const file of Deno.readDir(`${bundle}/assets`)) {
-      assert.ok(file.isFile);
-      const bytes = await Deno.readFile(`${bundle}/assets/${file.name}`);
+    await rm("dist/release/LICENSES", { recursive: true, force: true });
+    await rename("dist/release", `${bundle}/assets`);
+    for (
+      const file of await readdir(`${bundle}/assets`, { withFileTypes: true })
+    ) {
+      assert.ok(file.isFile());
+      const bytes = await readFile(`${bundle}/assets/${file.name}`);
       release.assets[file.name] = createHash("sha256").update(bytes).digest(
         "hex",
       );
     }
   } else {
-    await command("node", ["scripts/build-npm.mjs"]);
-    await Deno.mkdir("dist/packages", { recursive: true });
+    await command(process.execPath, ["scripts/build-npm.mjs"]);
+    const launcherManifest = JSON.parse(
+      await readFile("dist/npm-launcher/package.json", "utf8"),
+    );
+    release.binaryVersion =
+      launcherManifest.dependencies?.["@deerdaily/bot-api-binaries"];
+    await mkdir("dist/packages", { recursive: true });
     packed = JSON.parse(
       await command("npm", [
         "pack",
@@ -125,7 +145,7 @@ async function prepare(kind: ReleaseKind): Promise<void> {
   for (const name of packageNames(kind)) {
     const pkg = packed.find((pkg) => pkg.name === name);
     assert.ok(pkg, `Missing package ${name}`);
-    const bytes = await Deno.readFile(`dist/packages/${pkg.filename}`);
+    const bytes = await readFile(`dist/packages/${pkg.filename}`);
     assert.equal(hashes(bytes).integrity, pkg.integrity);
     release.packages.push({
       name,
@@ -134,20 +154,20 @@ async function prepare(kind: ReleaseKind): Promise<void> {
       ...hashes(bytes),
       tag: pkg.version.includes("-") ? "build" : "latest",
     });
-    await Deno.rename(
+    await rename(
       `dist/packages/${pkg.filename}`,
       `${bundle}/packages/${pkg.filename}`,
     );
   }
   await verifyBundle(release);
   await save(release);
-  await Deno.copyFile(`${metadata}/release.json`, `${bundle}/release.json`);
+  await copyFile(`${metadata}/release.json`, `${bundle}/release.json`);
 }
 
 async function restore(kind: ReleaseKind, restaging: boolean): Promise<void> {
   const current = context();
-  const id = numericId(Deno.env.get("STAGING_RUN_ID")!);
-  const attempt = numericId(Deno.env.get("STAGING_ATTEMPT")!);
+  const id = numericId(process.env.STAGING_RUN_ID!);
+  const attempt = numericId(process.env.STAGING_ATTEMPT!);
   const release = await releaseMetadata(
     kind,
     id,
@@ -183,7 +203,7 @@ async function restore(kind: ReleaseKind, restaging: boolean): Promise<void> {
   if (restaging) Object.assign(release, current);
   await save(release);
   if (restaging) {
-    await Deno.copyFile(`${metadata}/release.json`, `${bundle}/release.json`);
+    await copyFile(`${metadata}/release.json`, `${bundle}/release.json`);
   }
 }
 
@@ -191,14 +211,17 @@ async function stage(): Promise<void> {
   context();
   const release = await readRelease(`${metadata}/release.json`);
   await verifyBundle(release);
-  if (Deno.env.get("DRY_RUN") === "true") {
+  if (release.kind === "launcher") {
+    await requirePublicBinaries(release.binaryVersion!);
+  }
+  if (process.env.DRY_RUN === "true") {
     console.log(
       "Dry run: verified saved packages; no npm staging or publication.",
     );
     return;
   }
   assert.ok(
-    Deno.env.get("ACTIONS_ID_TOKEN_REQUEST_URL"),
+    process.env.ACTIONS_ID_TOKEN_REQUEST_URL,
     "npm staging requires GitHub OIDC",
   );
   await stagePackages(release, {
@@ -234,7 +257,7 @@ async function finalize(): Promise<void> {
   assert.equal(release.kind, "binaries");
   await verifyBundle(release);
   await requirePublic(release);
-  if (Deno.env.get("DRY_RUN") === "true") {
+  if (process.env.DRY_RUN === "true") {
     console.log(
       "Dry run: all npm integrities match; no GitHub Release created.",
     );
@@ -365,19 +388,19 @@ async function summary(): Promise<void> {
       } |`
     ),
     "",
-    `Review locally: \`deno task release review ${release.kind} ${release.runId} ${release.attempt}\``,
+    `Review locally: \`npm run release -- review ${release.kind} ${release.runId} ${release.attempt}\``,
     "",
     "The metadata artifact includes tarball SHA-512 and SHA-1 hashes. Staging does not make packages public.",
   ];
-  await Deno.writeTextFile(
-    Deno.env.get("GITHUB_STEP_SUMMARY")!,
+  await appendFile(
+    process.env.GITHUB_STEP_SUMMARY!,
     lines.join("\n") + "\n",
-    { append: true },
+    "utf8",
   );
 }
 
-if (import.meta.main) {
-  const [action, rawKind] = Deno.args;
+if (isMain(import.meta.url)) {
+  const [action, rawKind, mode] = process.argv.slice(2);
   const { commit } = context();
   switch (action) {
     case "preflight":
@@ -388,13 +411,10 @@ if (import.meta.main) {
       await prepare(releaseKind(rawKind));
       break;
     case "restore":
-      await restore(releaseKind(rawKind), Deno.args[2] === "restage");
+      await restore(releaseKind(rawKind), mode === "restage");
       break;
     case "stage":
       await stage();
-      break;
-    case "verify-public":
-      await requirePublic(await readRelease(`${metadata}/release.json`));
       break;
     case "finalize":
       await finalize();

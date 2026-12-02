@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { command } from "./command.ts";
+import { readFile } from "node:fs/promises";
+import process from "node:process";
+import { command, isMain } from "./command.ts";
 import { buildTargets } from "./targets.ts";
 
 export function nativeJob(workflow: string): string {
@@ -12,12 +14,12 @@ export function nativeJob(workflow: string): string {
   return job.replace("    if: inputs.native_run_id == ''\n", "");
 }
 
-if (import.meta.main) {
-  const id = Deno.args[0];
-  if (!/^\d+$/.test(id)) {
+if (isMain(import.meta.url)) {
+  const id = process.argv[2];
+  if (!id || !/^\d+$/.test(id)) {
     throw new Error("Expected a numeric native build run ID");
   }
-  const repo = Deno.env.get("GITHUB_REPOSITORY")!;
+  const repo = process.env.GITHUB_REPOSITORY!;
   const api = async (path: string) =>
     JSON.parse(await command("gh", ["api", `repos/${repo}/${path}`]));
   const run = await api(`actions/runs/${id}`);
@@ -49,7 +51,7 @@ if (import.meta.main) {
     const old = await api(`contents/${path}?ref=${run.head_sha}`);
     assert.equal(
       atob(old.content.replace(/\s/g, "")),
-      await Deno.readTextFile(path),
+      await readFile(path, "utf8"),
       `Cannot reuse artifacts after changing ${path}`,
     );
   }
@@ -57,8 +59,9 @@ if (import.meta.main) {
     `contents/.github/workflows/build-binaries.yml?ref=${run.head_sha}`,
   );
   const previousWorkflow = atob(oldWorkflow.content.replace(/\s/g, ""));
-  const currentWorkflow = await Deno.readTextFile(
+  const currentWorkflow = await readFile(
     ".github/workflows/build-binaries.yml",
+    "utf8",
   );
 
   assert.equal(

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { test } from "node:test";
 import {
   hashes,
   matchStage,
@@ -7,6 +8,7 @@ import {
   type ReleasePackage,
   repository,
   requireApprovalDependencies,
+  requirePublicBinaries,
   stagePackages,
   stageReceipt,
   validateRelease,
@@ -54,7 +56,7 @@ const publicPackage = (pkg: ReleasePackage) => ({
   dist: { integrity: pkg.integrity },
 });
 
-Deno.test("release rejects foreign, PR, wrong workflow, unfinished and wrong-commit runs", () => {
+test("release rejects foreign, PR, wrong workflow, unfinished and wrong-commit runs", () => {
   const run: WorkflowRun = {
     head_sha: "a".repeat(40),
     head_branch: "main",
@@ -88,7 +90,7 @@ Deno.test("release rejects foreign, PR, wrong workflow, unfinished and wrong-com
   );
 });
 
-Deno.test("release metadata rejects missing packages/assets and path traversal", () => {
+test("release metadata rejects missing packages/assets and path traversal", () => {
   validateRelease(fixture());
   const missingPackage = fixture();
   missingPackage.packages.pop();
@@ -101,7 +103,7 @@ Deno.test("release metadata rejects missing packages/assets and path traversal",
   assert.throws(() => validateRelease(traversal));
 });
 
-Deno.test("tarball verification and npm receipts reject changed bytes", () => {
+test("tarball verification and npm receipts reject changed bytes", () => {
   const pkg = fixture().packages[0];
   verifyTarball(pkg, bytes);
   assert.throws(() => verifyTarball(pkg, new TextEncoder().encode("changed")));
@@ -112,7 +114,7 @@ Deno.test("tarball verification and npm receipts reject changed bytes", () => {
   );
 });
 
-Deno.test("staging checkpoints partial progress and never restages known stages", async () => {
+test("staging checkpoints partial progress and never restages known stages", async () => {
   const release = fixture();
   const saved: Release[] = [];
   let calls = 0;
@@ -143,7 +145,7 @@ Deno.test("staging checkpoints partial progress and never restages known stages"
   assert.equal(calls, 6);
 });
 
-Deno.test("staging skips identical public versions but stops on a checksum conflict", async () => {
+test("staging skips identical public versions but stops on a checksum conflict", async () => {
   const release = fixture();
   let staged = 0;
   const io = {
@@ -172,7 +174,7 @@ Deno.test("staging skips identical public versions but stops on a checksum confl
   assert.equal(staged, 0);
 });
 
-Deno.test("approval binds a stage to the saved package, version, tag and checksum", () => {
+test("approval binds a stage to the saved package, version, tag and checksum", () => {
   const release = fixture();
   const pkg = release.packages[0];
   const stage = {
@@ -196,7 +198,7 @@ Deno.test("approval binds a stage to the saved package, version, tag and checksu
   assert.throws(() => matchStage(release, stage));
 });
 
-Deno.test("meta-package approval requires all seven exact public integrities", async () => {
+test("meta-package approval requires all seven exact public integrities", async () => {
   const release = fixture();
   const meta = release.packages.at(-1)!;
   const visited: string[] = [];
@@ -226,10 +228,11 @@ Deno.test("meta-package approval requires all seven exact public integrities", a
   );
 });
 
-Deno.test("launcher releases require one launcher package and no native assets", () => {
+test("launcher releases require one launcher package, binaryVersion, and no native assets", () => {
   const release: Release = {
     ...fixture(),
     kind: "launcher",
+    binaryVersion: "10.3.0",
     assets: {},
     packages: [{
       ...fixture().packages[0],
@@ -240,6 +243,12 @@ Deno.test("launcher releases require one launcher package and no native assets",
   };
   delete release.buildRunId;
   validateRelease(release);
+  assert.throws(() =>
+    validateRelease({ ...release, binaryVersion: undefined })
+  );
+  assert.throws(() =>
+    validateRelease({ ...release, binaryVersion: "latest" })
+  );
   assert.throws(() =>
     validateRelease({ ...release, assets: { SHA256SUMS: "a".repeat(64) } })
   );
@@ -254,7 +263,35 @@ Deno.test("launcher releases require one launcher package and no native assets",
   );
 });
 
-Deno.test("dispatch refuses main moving after local review", () => {
+test("launcher staging and approval require all eight public binary packages", async () => {
+  const visited: string[] = [];
+  await requirePublicBinaries("10.3.0", (pkg) => {
+    visited.push(`${pkg.name}@${pkg.version}`);
+    return Promise.resolve({
+      name: pkg.name,
+      version: pkg.version,
+      dist: { integrity: "sha512-placeholder" },
+    });
+  });
+  assert.deepEqual(
+    visited,
+    packageNames("binaries").map((name) => `${name}@10.3.0`),
+  );
+  await assert.rejects(
+    () =>
+      requirePublicBinaries("10.3.0", (pkg) =>
+        Promise.resolve(
+          pkg.name === "@deerdaily/bot-api-binaries" ? null : {
+            name: pkg.name,
+            version: pkg.version,
+            dist: { integrity: "sha512-placeholder" },
+          },
+        )),
+    /Missing public binary dependency: @deerdaily\/bot-api-binaries@10\.3\.0/,
+  );
+});
+
+test("dispatch refuses main moving after local review", () => {
   const reviewed = "a".repeat(40);
   validateReleaseCommit(reviewed, reviewed);
   assert.throws(

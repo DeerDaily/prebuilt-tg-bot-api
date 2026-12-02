@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { command } from "./command.ts";
 import {
   numericId,
@@ -25,7 +26,7 @@ export async function githubRun(
 }
 
 export async function readRelease(path: string): Promise<Release> {
-  const value: unknown = JSON.parse(await Deno.readTextFile(path));
+  const value: unknown = JSON.parse(await readFile(path, "utf8"));
   validateRelease(value);
   return value;
 }
@@ -92,10 +93,17 @@ export async function requireCI(commit: string): Promise<void> {
 }
 
 export async function checkReleaseVersions(release: Release): Promise<void> {
-  const upstream = JSON.parse(await Deno.readTextFile("upstream.json"));
+  const upstream = JSON.parse(await readFile("upstream.json", "utf8"));
   const launcher = JSON.parse(
-    await Deno.readTextFile("packages/launcher/deno.json"),
+    await readFile("packages/launcher/package.json", "utf8"),
   );
+  if (release.kind === "launcher") {
+    assert.equal(release.binaryVersion, upstream.version);
+    assert.equal(
+      launcher.dependencies?.["@deerdaily/bot-api-binaries"],
+      release.binaryVersion,
+    );
+  }
   for (const pkg of release.packages) {
     assert.equal(
       pkg.version,

@@ -1,50 +1,175 @@
 import assert from "node:assert/strict";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import { createServer as createNetServer } from "node:net";
+import process from "node:process";
+import type { Readable } from "node:stream";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { argumentsFor, createServer, readinessHost } from "./src/api.ts";
 import { spawnServer } from "./src/process.ts";
 import { resolveBinary } from "./src/binary.ts";
 import type * as Source from "./src/api.ts";
 import type * as Published from "./api.d.ts";
-import { fileURLToPath } from "node:url";
 
 const fixture = fileURLToPath(new URL("./fixtures/server.ts", import.meta.url));
 const root = fileURLToPath(new URL("../../", import.meta.url));
+const localResolve =
+  new URL("../../scripts/local-resolve.mjs", import.meta.url).href;
 
 function withRuntime<T>(fn: () => T): T {
-  const previous = Deno.env.get("TELEGRAM_BOT_API_BINARY");
-  Deno.env.set("TELEGRAM_BOT_API_BINARY", Deno.execPath());
+  const previous = process.env.TELEGRAM_BOT_API_BINARY;
+  process.env.TELEGRAM_BOT_API_BINARY = process.execPath;
   try {
     return fn();
   } finally {
-    if (previous === undefined) Deno.env.delete("TELEGRAM_BOT_API_BINARY");
-    else Deno.env.set("TELEGRAM_BOT_API_BINARY", previous);
+    if (previous === undefined) delete process.env.TELEGRAM_BOT_API_BINARY;
+    else process.env.TELEGRAM_BOT_API_BINARY = previous;
   }
 }
 
-function unusedPort(): number {
-  const listener = Deno.listen({ hostname: "127.0.0.1", port: 0 });
-  const port = (listener.addr as Deno.NetAddr).port;
-  listener.close();
+async function unusedPort(): Promise<number> {
+  const listener = createNetServer();
+  listener.listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  const address = listener.address();
+  if (!address || typeof address === "string") {
+    throw new Error("Expected TCP address");
+  }
+  const { port } = address;
+  await new Promise<void>((resolve, reject) =>
+    listener.close((error) => error ? reject(error) : resolve())
+  );
   return port;
 }
 
-function mockServer(args: string[] = [], readyTimeoutMs = 2000) {
+async function mockServer(args: string[] = [], readyTimeoutMs = 2000) {
+  const port = await unusedPort();
   return withRuntime(() =>
     createServer({
       apiId: 123,
       apiHash: "test",
-      port: unusedPort(),
+      port,
       args,
       readyTimeoutMs,
       stopTimeoutMs: 100,
-    }, (flags) => spawnServer(["run", "--no-config", "-A", fixture, ...flags]))
+    }, (flags) => spawnServer([fixture, ...flags]))
   );
+}
+
+interface ExitStatus {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+}
+
+function childStatus(child: ChildProcess): Promise<ExitStatus> {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return Promise.resolve({
+      code: child.exitCode,
+      signal: child.signalCode,
+    });
+  }
+  return new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("exit", (code, signal) => resolve({ code, signal }));
+  });
+}
+
+function statusWithin(
+  status: Promise<ExitStatus>,
+  timeoutMs = 5_000,
+): Promise<ExitStatus> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    status,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`still running after ${timeoutMs}ms`)),
+        timeoutMs,
+      );
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+/** Reads stdout line by line; each read fails instead of hanging. */
+function lineReader(stream: Readable) {
+  let buffer = "";
+  let ended = false;
+  let streamError: unknown;
+  const waiters: Array<() => void> = [];
+  const wake = () => {
+    while (waiters.length) waiters.shift()!();
+  };
+  stream.setEncoding("utf8");
+  stream.on("data", (chunk: string) => {
+    buffer += chunk;
+    wake();
+  });
+  stream.on("end", () => {
+    ended = true;
+    wake();
+  });
+  stream.on("error", (error) => {
+    streamError = error;
+    wake();
+  });
+  return {
+    async next(timeoutMs = 5_000): Promise<string> {
+      const deadline = performance.now() + timeoutMs;
+      while (!buffer.includes("\n")) {
+        if (streamError) throw streamError;
+        if (ended) throw new Error("output ended");
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) throw new Error(`no output within ${timeoutMs}ms`);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await new Promise<void>((resolve, reject) => {
+          const onWake = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          waiters.push(onWake);
+          timer = setTimeout(() => {
+            const index = waiters.indexOf(onWake);
+            if (index >= 0) waiters.splice(index, 1);
+            reject(new Error(`no output within ${timeoutMs}ms`));
+          }, remaining);
+        });
+      }
+      const index = buffer.indexOf("\n");
+      const line = buffer.slice(0, index).replace(/\r$/, "");
+      buffer = buffer.slice(index + 1);
+      return line;
+    },
+    cancel(): void {
+      stream.destroy();
+    },
+  };
+}
+
+function killQuietly(
+  pid: number | undefined,
+  signal: NodeJS.Signals = "SIGKILL",
+) {
+  if (pid === undefined) return;
+  try {
+    process.kill(pid, signal);
+  } catch { /* Already exited. */ }
+}
+
+function processGroup(pid: number): Promise<number> {
+  return new Promise((resolve, reject) => {
+    execFile("ps", ["-o", "pgid=", "-p", String(pid)], (error, stdout) => {
+      if (error) reject(error);
+      else resolve(Number(stdout.trim()));
+    });
+  });
 }
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends
   (<T>() => T extends B ? 1 : 2) ? true : false;
 
-Deno.test("npm declarations match the TypeScript source", () => {
-  // Checked at compile time; a drifting api.d.ts fails `deno test`.
+test("npm declarations match the TypeScript source", () => {
+  // Checked at compile time; a drifting api.d.ts fails `npm run check`.
   const same: [
     Equal<Source.BotApiOptions, Published.BotApiOptions>,
     Equal<Source.BotApiServer, Published.BotApiServer>,
@@ -56,11 +181,11 @@ Deno.test("npm declarations match the TypeScript source", () => {
   assert.deepEqual(same, [true, true, true]);
 });
 
-Deno.test("override skips absent platform package resolution", () => {
-  withRuntime(() => assert.equal(resolveBinary().path, Deno.execPath()));
+test("override skips absent platform package resolution", () => {
+  withRuntime(() => assert.equal(resolveBinary(), process.execPath));
 });
 
-Deno.test("API builds separate argv entries without quoting", () => {
+test("API builds separate argv entries without quoting", () => {
   assert.deepEqual(
     argumentsFor({
       apiId: 12,
@@ -88,7 +213,7 @@ Deno.test("API builds separate argv entries without quoting", () => {
   );
 });
 
-Deno.test("CLI preserves arguments, environment, and exit status", async () => {
+test("CLI preserves arguments, environment, and exit status", async () => {
   const args = [
     "two words",
     "",
@@ -99,35 +224,44 @@ Deno.test("CLI preserves arguments, environment, and exit status", async () => {
     "日本語",
   ];
   const script =
-    'console.log(JSON.stringify({args:Deno.args,env:Deno.env.get("BOT_API_TEST_VALUE")})); Deno.exit(37)';
-  const result = await new Deno.Command(Deno.execPath(), {
-    cwd: root,
-    args: [
-      "run",
-      "--config",
-      "deno.local.json",
-      "-A",
+    'console.log(JSON.stringify({args:process.argv.slice(1),env:process.env.BOT_API_TEST_VALUE})); process.exit(37)';
+  const child = spawn(
+    process.execPath,
+    [
+      "--import",
+      localResolve,
       "packages/launcher/cli.ts",
-      "eval",
+      "-e",
       script,
+      "--",
       ...args,
     ],
-    env: {
-      TELEGRAM_BOT_API_BINARY: Deno.execPath(),
-      BOT_API_TEST_VALUE: "inherited",
+    {
+      cwd: root,
+      env: {
+        ...process.env,
+        TELEGRAM_BOT_API_BINARY: process.execPath,
+        BOT_API_TEST_VALUE: "inherited",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
     },
-    stdout: "piped",
-    stderr: "piped",
-  }).output();
-  assert.equal(result.code, 37, new TextDecoder().decode(result.stderr));
-  assert.deepEqual(JSON.parse(new TextDecoder().decode(result.stdout)), {
+  );
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stdout.on("data", (chunk: string) => stdout += chunk);
+  child.stderr.on("data", (chunk: string) => stderr += chunk);
+  const [code] = await once(child, "close");
+  assert.equal(code, 37, stderr);
+  assert.deepEqual(JSON.parse(stdout), {
     args,
     env: "inherited",
   });
 });
 
-Deno.test("ready observes listener and stop is idempotent", async () => {
-  const server = mockServer();
+test("ready observes listener and stop is idempotent", async () => {
+  const server = await mockServer();
   try {
     assert.ok((server.pid ?? 0) > 0);
     assert.equal(server.ready(), server.ready());
@@ -137,8 +271,8 @@ Deno.test("ready observes listener and stop is idempotent", async () => {
   }
 });
 
-Deno.test("ready rejects early child exit", async () => {
-  const server = mockServer(["--exit-early"]);
+test("ready rejects early child exit", async () => {
+  const server = await mockServer(["--exit-early"]);
   try {
     await assert.rejects(server.ready(), /code 23/);
   } finally {
@@ -146,8 +280,8 @@ Deno.test("ready rejects early child exit", async () => {
   }
 });
 
-Deno.test("readiness timeout leaves stop available", async () => {
-  const server = mockServer(["--never-listen"], 100);
+test("readiness timeout leaves stop available", async () => {
+  const server = await mockServer(["--never-listen"], 100);
   try {
     await assert.rejects(server.ready(), /did not listen/);
   } finally {
@@ -155,164 +289,100 @@ Deno.test("readiness timeout leaves stop available", async () => {
   }
 });
 
-Deno.test("stopping aborts a pending readiness wait", async () => {
-  const server = mockServer(["--never-listen"]);
+test("stopping aborts a pending readiness wait", async () => {
+  const server = await mockServer(["--never-listen"]);
   const ready = assert.rejects(server.ready(), /stopped|exited/);
   await server.stop();
   await ready;
 });
 
-Deno.test({
-  name: "stop escalates when SIGTERM is ignored",
-  ignore: Deno.build.os === "windows",
-  async fn() {
-    const server = mockServer(["--ignore-term"]);
+test(
+  "stop escalates when SIGTERM is ignored",
+  { skip: process.platform === "win32" },
+  async () => {
+    const server = await mockServer(["--ignore-term"]);
     try {
       await server.ready();
     } finally {
       await server.stop();
     }
   },
-});
+);
 
-Deno.test("spawn errors reject instead of hanging", async () => {
-  const previous = Deno.env.get("TELEGRAM_BOT_API_BINARY");
-  Deno.env.set(
-    "TELEGRAM_BOT_API_BINARY",
-    "nonexistent-bot-api-executable-123456",
-  );
+test("spawn errors reject instead of hanging", async () => {
+  const previous = process.env.TELEGRAM_BOT_API_BINARY;
+  process.env.TELEGRAM_BOT_API_BINARY = "nonexistent-bot-api-executable-123456";
   try {
     await assert.rejects(
       async () => await spawnServer([]).exited,
       /Unable to start/,
     );
   } finally {
-    if (previous === undefined) Deno.env.delete("TELEGRAM_BOT_API_BINARY");
-    else Deno.env.set("TELEGRAM_BOT_API_BINARY", previous);
+    if (previous === undefined) delete process.env.TELEGRAM_BOT_API_BINARY;
+    else process.env.TELEGRAM_BOT_API_BINARY = previous;
   }
 });
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  Deno.test({
-    name: `CLI forwards ${signal} and preserves child exit`,
-    ignore: Deno.build.os === "windows",
-    async fn() {
+  test(
+    `CLI forwards ${signal} and preserves child exit`,
+    { skip: process.platform === "win32" },
+    async () => {
       const script =
-        `Deno.addSignalListener("${signal}", () => Deno.exit(42)); console.log("ready"); setTimeout(() => Deno.exit(77), 3000);`;
-      const child = new Deno.Command(Deno.execPath(), {
-        cwd: root,
-        args: [
-          "run",
-          "--config",
-          "deno.local.json",
-          "-A",
+        `process.on("${signal}", () => process.exit(42)); console.log("ready"); setTimeout(() => process.exit(77), 3000);`;
+      const child = spawn(
+        process.execPath,
+        [
+          "--import",
+          localResolve,
           "packages/launcher/cli.ts",
-          "eval",
+          "-e",
           script,
         ],
-        env: { TELEGRAM_BOT_API_BINARY: Deno.execPath() },
-        stdout: "piped",
-        stderr: "inherit",
-      }).spawn();
+        {
+          cwd: root,
+          env: { ...process.env, TELEGRAM_BOT_API_BINARY: process.execPath },
+          stdio: ["ignore", "pipe", "inherit"],
+        },
+      );
+      const status = childStatus(child);
       const output = lineReader(child.stdout);
       try {
         assert.equal(await output.next(), "ready");
         child.kill(signal);
-        assert.equal((await statusWithin(child)).code, 42);
+        assert.equal((await statusWithin(status)).code, 42);
       } finally {
-        await output.cancel();
-        try {
-          child.kill("SIGKILL");
-        } catch { /* Already exited. */ }
-        await child.status;
+        output.cancel();
+        killQuietly(child.pid);
+        await status;
       }
     },
-  });
+  );
 }
 
-/** Reads stdout line by line; each read fails instead of hanging. */
-function lineReader(stream: ReadableStream<Uint8Array>) {
-  const reader = stream.pipeThrough(new TextDecoderStream()).getReader();
-  let buffer = "";
-  return {
-    async next(timeoutMs = 5_000): Promise<string> {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error(`no output within ${timeoutMs}ms`)),
-          timeoutMs,
-        );
-      });
-      try {
-        while (!buffer.includes("\n")) {
-          const { value, done } = await Promise.race([reader.read(), timeout]);
-          if (done) throw new Error("output ended");
-          buffer += value;
-        }
-      } finally {
-        clearTimeout(timer);
-      }
-      const index = buffer.indexOf("\n");
-      const line = buffer.slice(0, index);
-      buffer = buffer.slice(index + 1);
-      return line;
-    },
-    cancel: () => reader.cancel().catch(() => {}),
-  };
-}
-
-function statusWithin(child: Deno.ChildProcess, timeoutMs = 5_000) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  return Promise.race([
-    child.status,
-    new Promise<never>((_, reject) => {
-      timer = setTimeout(
-        () => reject(new Error(`still running after ${timeoutMs}ms`)),
-        timeoutMs,
-      );
-    }),
-  ]).finally(() => clearTimeout(timer));
-}
-
-function killQuietly(pid: number | undefined, signal: Deno.Signal = "SIGKILL") {
-  if (pid === undefined) return;
-  try {
-    Deno.kill(pid, signal);
-  } catch { /* Already exited. */ }
-}
-
-async function processGroup(pid: number): Promise<number> {
-  const { stdout } = await new Deno.Command("ps", {
-    args: ["-o", "pgid=", "-p", String(pid)],
-    stdout: "piped",
-  }).output();
-  return Number(new TextDecoder().decode(stdout).trim());
-}
-
-Deno.test({
-  name: "terminal Ctrl+C reaches the server exactly once",
-  ignore: Deno.build.os === "windows",
-  async fn() {
+test(
+  "terminal Ctrl+C reaches the server exactly once",
+  { skip: process.platform === "win32" },
+  async () => {
     // A terminal signals its whole foreground process group; model that group.
-    const launcher = new Deno.Command(Deno.execPath(), {
-      cwd: root,
-      args: [
-        "run",
-        "--config",
-        "deno.local.json",
-        "-A",
+    const launcher = spawn(
+      process.execPath,
+      [
+        "--import",
+        localResolve,
         "packages/launcher/cli.ts",
-        "run",
-        "--no-config",
         fileURLToPath(
           new URL("./fixtures/upstream_signals.ts", import.meta.url),
         ),
       ],
-      env: { TELEGRAM_BOT_API_BINARY: Deno.execPath() },
-      stdout: "piped",
-      stderr: "inherit",
-      detached: true,
-    }).spawn();
+      {
+        cwd: root,
+        env: { ...process.env, TELEGRAM_BOT_API_BINARY: process.execPath },
+        stdio: ["ignore", "pipe", "inherit"],
+        detached: true,
+      },
+    );
+    const status = childStatus(launcher);
     const output = lineReader(launcher.stdout);
     let server: number | undefined;
     try {
@@ -320,82 +390,84 @@ Deno.test({
       // Sharing the group would deliver Ctrl+C twice. Whether upstream then
       // sees two quit signals is a race, so assert the cause directly.
       assert.notEqual(await processGroup(server), launcher.pid);
-      Deno.kill(-launcher.pid, "SIGINT");
+      process.kill(-launcher.pid!, "SIGINT");
       assert.equal(await output.next(), "graceful SIGINT");
-      assert.equal((await statusWithin(launcher)).code, 0);
+      assert.equal((await statusWithin(status)).code, 0);
     } finally {
       if (!server) {
         killQuietly(launcher.pid, "SIGTERM");
-        await statusWithin(launcher, 500).catch(() => {});
+        await statusWithin(status, 500).catch(() => {});
       }
-      killQuietly(-launcher.pid);
+      if (launcher.pid !== undefined) killQuietly(-launcher.pid);
       killQuietly(server);
-      await output.cancel();
-      await launcher.status;
+      output.cancel();
+      await status;
     }
   },
-});
+);
 
 function host(port: number, mode: "run" | "exit" | "stop-exit") {
-  return new Deno.Command(Deno.execPath(), {
-    cwd: root,
-    args: [
-      "run",
-      "--config",
-      "deno.local.json",
-      "-A",
+  return spawn(
+    process.execPath,
+    [
+      "--import",
+      localResolve,
       "packages/launcher/fixtures/host.ts",
       String(port),
       mode,
     ],
-    env: { TELEGRAM_BOT_API_BINARY: Deno.execPath() },
-    stdout: "piped",
-    stderr: "inherit",
-  }).spawn();
+    {
+      cwd: root,
+      env: { ...process.env, TELEGRAM_BOT_API_BINARY: process.execPath },
+      stdio: ["ignore", "pipe", "inherit"],
+    },
+  );
 }
 
-Deno.test({
-  name: "API leaves the host application's signal handling alone",
-  ignore: Deno.build.os === "windows",
-  async fn() {
-    const app = host(unusedPort(), "run");
+test(
+  "API leaves the host application's signal handling alone",
+  { skip: process.platform === "win32" },
+  async () => {
+    const app = host(await unusedPort(), "run");
+    const status = childStatus(app);
     const output = lineReader(app.stdout);
     let server: number | undefined;
     try {
       server = JSON.parse(await output.next()).pid;
       app.kill("SIGTERM");
-      assert.equal((await statusWithin(app)).signal, "SIGTERM");
+      assert.equal((await statusWithin(status)).signal, "SIGTERM");
     } finally {
       killQuietly(app.pid);
       killQuietly(server);
-      await output.cancel();
-      await app.status;
+      output.cancel();
+      await status;
     }
   },
-});
+);
 
-Deno.test({
-  name: "host exit asks the server to shut down gracefully",
-  ignore: Deno.build.os === "windows",
-  async fn() {
-    const app = host(unusedPort(), "exit");
+test(
+  "host exit asks the server to shut down gracefully",
+  { skip: process.platform === "win32" },
+  async () => {
+    const app = host(await unusedPort(), "exit");
+    const status = childStatus(app);
     const output = lineReader(app.stdout);
     let server: number | undefined;
     try {
       server = JSON.parse(await output.next()).pid;
-      assert.equal((await statusWithin(app)).code, 0);
+      assert.equal((await statusWithin(status)).code, 0);
       // The orphaned server still writes to the inherited pipe.
       assert.equal(await output.next(), "SIGTERM received");
     } finally {
       killQuietly(app.pid);
       killQuietly(server);
-      await output.cancel();
-      await app.status;
+      output.cancel();
+      await status;
     }
   },
-});
+);
 
-Deno.test("readiness maps all unspecified IPv6 spellings to loopback", () => {
+test("readiness maps all unspecified IPv6 spellings to loopback", () => {
   assert.equal(readinessHost(), "127.0.0.1");
   assert.equal(readinessHost("0.0.0.0"), "127.0.0.1");
   for (
@@ -406,7 +478,7 @@ Deno.test("readiness maps all unspecified IPv6 spellings to loopback", () => {
   }
 });
 
-Deno.test("readiness caps a probe at the remaining deadline", async () => {
+test("readiness caps a probe at the remaining deadline", async () => {
   let finish!: (code: number) => void;
   let seenTimeout = 0;
   const exited = new Promise<number>((resolve) => finish = resolve);
@@ -437,7 +509,7 @@ Deno.test("readiness caps a probe at the remaining deadline", async () => {
   }
 });
 
-Deno.test("oversized timeouts are rejected before spawning", () => {
+test("oversized timeouts are rejected before spawning", () => {
   for (const key of ["readyTimeoutMs", "stopTimeoutMs"]) {
     assert.throws(
       () =>
@@ -452,23 +524,24 @@ Deno.test("oversized timeouts are rejected before spawning", () => {
   }
 });
 
-Deno.test({
-  name: "host exit during stop does not send a second quit signal",
-  ignore: Deno.build.os === "windows",
-  async fn() {
-    const app = host(unusedPort(), "stop-exit");
+test(
+  "host exit during stop does not send a second quit signal",
+  { skip: process.platform === "win32" },
+  async () => {
+    const app = host(await unusedPort(), "stop-exit");
+    const status = childStatus(app);
     const output = lineReader(app.stdout);
     let server: number | undefined;
     try {
       server = JSON.parse(await output.next()).pid;
-      assert.equal((await statusWithin(app)).code, 0);
+      assert.equal((await statusWithin(status)).code, 0);
       assert.equal(await output.next(), "SIGTERM received");
       assert.equal(await output.next(), "shutdown complete");
     } finally {
       killQuietly(app.pid);
       killQuietly(server);
-      await output.cancel();
-      await app.status;
+      output.cancel();
+      await status;
     }
   },
-});
+);

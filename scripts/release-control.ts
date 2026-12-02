@@ -1,38 +1,41 @@
 import assert from "node:assert/strict";
-import { command, interactiveCommand } from "./command.ts";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import process from "node:process";
+import { command, interactiveCommand, isMain } from "./command.ts";
 import { checkReleaseVersions, releaseMetadata } from "./release-github.ts";
 import {
   assertPublishedIntegrity,
   matchStage,
   numericId,
-  packageNames,
   publicVersion,
   registry,
   releaseKind,
   repository,
   requireApprovalDependencies,
+  requirePublicBinaries,
   validateStageId,
 } from "./release.ts";
 
 const help = `Metadata-only maintainer commands (no native downloads):
-  deno task release stage-binaries BUILD_RUN_ID [--dry-run]
-  deno task release retry-binaries STAGING_RUN_ID [ATTEMPT] [--dry-run]
-  deno task release finalize-binaries STAGING_RUN_ID [ATTEMPT] [--dry-run]
-  deno task release refresh-lockfile [--dry-run]
-  deno task release stage-launcher [--dry-run]
-  deno task release retry-launcher STAGING_RUN_ID [ATTEMPT] [--dry-run]
-  deno task release publish-jsr STAGING_RUN_ID [ATTEMPT] [--dry-run]
-  deno task release review binaries|launcher STAGING_RUN_ID [ATTEMPT]
-  deno task release approve binaries|launcher STAGING_RUN_ID STAGE_ID [ATTEMPT] [--dry-run]
+  npm run release -- stage-binaries BUILD_RUN_ID [--dry-run]
+  npm run release -- retry-binaries STAGING_RUN_ID [ATTEMPT] [--dry-run]
+  npm run release -- finalize-binaries STAGING_RUN_ID [ATTEMPT] [--dry-run]
+  npm run release -- stage-launcher [--dry-run]
+  npm run release -- retry-launcher STAGING_RUN_ID [ATTEMPT] [--dry-run]
+  npm run release -- review binaries|launcher STAGING_RUN_ID [ATTEMPT]
+  npm run release -- approve binaries|launcher STAGING_RUN_ID STAGE_ID [ATTEMPT] [--dry-run]
 
 ATTEMPT defaults to 1. Dry runs never dispatch, stage, approve, or publish.
 Run from the repository root at the reviewed release commit. Dispatches require
 that commit to be main's current head. Review needs GitHub access; approval also
-requires npm login and preserves interactive 2FA. Requires Node 24, npm >=11.15, gh, Deno.`;
+requires npm login and preserves interactive 2FA. Requires Node 24, npm >=11.15, gh.`;
 
 async function main(): Promise<void> {
-  const dryRun = Deno.args.includes("--dry-run");
-  const [action, ...args] = Deno.args.filter((arg) => arg !== "--dry-run");
+  const cliArgs = process.argv.slice(2);
+  const dryRun = cliArgs.includes("--dry-run");
+  const [action, ...args] = cliArgs.filter((arg) => arg !== "--dry-run");
   if (!action || action === "--help") {
     console.log(help);
     return;
@@ -41,10 +44,8 @@ async function main(): Promise<void> {
     "stage-binaries",
     "retry-binaries",
     "finalize-binaries",
-    "refresh-lockfile",
     "stage-launcher",
     "retry-launcher",
-    "publish-jsr",
     "review",
     "approve",
   ];
@@ -55,9 +56,9 @@ async function main(): Promise<void> {
     const kind = releaseKind(args[0]);
     const id = numericId(args[1]);
     const attempt = numericId(args[action === "approve" ? 3 : 2] ?? "1");
-    const directory = await Deno.makeTempDir({
-      prefix: "bot-api-release-metadata-",
-    });
+    const directory = await mkdtemp(
+      join(tmpdir(), "bot-api-release-metadata-"),
+    );
     try {
       const release = await releaseMetadata(
         kind,
@@ -83,15 +84,7 @@ async function main(): Promise<void> {
       const pkg = matchStage(release, stage);
       await requireApprovalDependencies(release, pkg);
       if (kind === "launcher") {
-        const { version } = JSON.parse(
-          await Deno.readTextFile("upstream.json"),
-        );
-        for (const name of packageNames("binaries")) {
-          assert.ok(
-            await publicVersion({ name, version }),
-            `Missing public binary dependency: ${name}@${version}`,
-          );
-        }
+        await requirePublicBinaries(release.binaryVersion!);
       }
       const existing = await publicVersion(pkg);
       if (existing) {
@@ -115,7 +108,7 @@ async function main(): Promise<void> {
         ]);
       }
     } finally {
-      await Deno.remove(directory, { recursive: true });
+      await rm(directory, { recursive: true, force: true });
     }
     return;
   }
@@ -125,11 +118,11 @@ async function main(): Promise<void> {
     "",
     "Commit reviewed changes before dispatching a release",
   );
-  const main = JSON.parse(
+  const mainCommit = JSON.parse(
     await command("gh", ["api", `repos/${repository}/commits/main`]),
   );
   assert.equal(
-    main.sha,
+    mainCommit.sha,
     commit,
     "Dispatches require the reviewed checkout to match main's current head",
   );
@@ -149,18 +142,12 @@ async function main(): Promise<void> {
         staging_attempt: numericId(args[1] ?? "1"),
       };
       break;
-    case "refresh-lockfile":
-      workflow = "refresh-lockfile.yml";
-      break;
     case "stage-launcher":
       workflow = "publish-launcher.yml";
-      fields = { phase: "stage-npm" };
       break;
     case "retry-launcher":
-    case "publish-jsr":
       workflow = "publish-launcher.yml";
       fields = {
-        phase: action === "retry-launcher" ? "stage-npm" : "publish-jsr",
         staging_run_id: numericId(args[0]),
         staging_attempt: numericId(args[1] ?? "1"),
       };
@@ -194,4 +181,4 @@ async function main(): Promise<void> {
   }
 }
 
-if (import.meta.main) await main();
+if (isMain(import.meta.url)) await main();

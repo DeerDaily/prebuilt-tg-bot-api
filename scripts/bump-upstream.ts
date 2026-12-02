@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
 import { join } from "node:path";
+import process from "node:process";
 import { checkVersions } from "./check-versions.ts";
+import { isMain } from "./command.ts";
 import { targets } from "./targets.ts";
 import { validateVersionAdvance, versionParts } from "./versions.ts";
 
@@ -43,7 +46,7 @@ export async function bump(
   const original = new Map<string, string>();
   const updates = new Map<string, string>();
   const readText = async (path: string) => {
-    const text = await Deno.readTextFile(join(root, path));
+    const text = await fs.readFile(join(root, path), "utf8");
     original.set(path, text);
     return text;
   };
@@ -53,19 +56,11 @@ export async function bump(
   const pin = await read("upstream.json");
   if (pin.ref === ref && pin.version === version && pin.tag === tag) return;
   validateVersionAdvance(pin.version, version);
-  const oldSpecifier = `npm:@deerdaily/bot-api-binaries@${pin.version}`;
-  const newSpecifier = `npm:@deerdaily/bot-api-binaries@${version}`;
-  const source = "packages/launcher/src/binary.ts";
-  const text = await readText(source);
-  const local = await read("deno.local.json");
-  assert.ok(
-    text.includes(`from "${oldSpecifier}"`),
-    "Launcher does not contain the old binary import",
-  );
+  const launcher = await read("packages/launcher/package.json");
   assert.equal(
-    typeof local.imports?.[oldSpecifier],
-    "string",
-    "Local import map does not contain the old binary pin",
+    launcher.dependencies?.["@deerdaily/bot-api-binaries"],
+    pin.version,
+    "Launcher package.json does not contain the old binary pin",
   );
   for (const target of [...targets, "meta"]) {
     const path = `packages/binaries/${target}/package.json`;
@@ -78,14 +73,7 @@ export async function bump(
     }
     update(path, manifest);
   }
-  updates.set(
-    source,
-    text.replace(`from "${oldSpecifier}"`, `from "${newSpecifier}"`),
-  );
-  local.imports[newSpecifier] = local.imports[oldSpecifier];
-  delete local.imports[oldSpecifier];
-  update("deno.local.json", local);
-  const launcher = await read("packages/launcher/deno.json");
+  launcher.dependencies["@deerdaily/bot-api-binaries"] = version;
   const parsed = versionParts(launcher.version);
   assert.equal(
     parsed.build,
@@ -94,7 +82,7 @@ export async function bump(
   );
   const [major, minor, patch] = parsed.base;
   launcher.version = `${major}.${minor}.${patch + 1n}`;
-  update("packages/launcher/deno.json", launcher);
+  update("packages/launcher/package.json", launcher);
   // Read and validate everything first. Write the completion marker last, and
   // roll back ordinary write failures instead of leaving a half-bumped checkout.
   update("upstream.json", { ...pin, ref, version, tag });
@@ -102,13 +90,13 @@ export async function bump(
   try {
     for (const [path, contents] of updates) {
       touched.push(path);
-      await Deno.writeTextFile(join(root, path), contents);
+      await fs.writeFile(join(root, path), contents, "utf8");
     }
   } catch (error) {
     const failures = [error];
     for (const path of touched.reverse()) {
       try {
-        await Deno.writeTextFile(join(root, path), original.get(path)!);
+        await fs.writeFile(join(root, path), original.get(path)!, "utf8");
       } catch (rollback) {
         failures.push(rollback);
       }
@@ -118,11 +106,9 @@ export async function bump(
       "Version bump failed; restore any reported write failures before retrying",
     );
   }
-  console.log(
-    `Pinned ${version} at ${ref}; launcher ${launcher.version}. Refresh the public lockfile after npm publication.`,
-  );
+  console.log(`Pinned ${version} at ${ref}; launcher ${launcher.version}.`);
 }
-if (import.meta.main) {
-  const [ref, version, tag] = Deno.args;
+if (isMain(import.meta.url)) {
+  const [ref, version, tag] = process.argv.slice(2);
   await bump(ref, version, tag ?? null);
 }

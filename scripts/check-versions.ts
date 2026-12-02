@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { targets } from "./targets.ts";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { isMain } from "./command.ts";
+import { targets } from "./targets.ts";
 import { binaryVersionPattern } from "./versions.ts";
 
 export async function checkVersions(root = "."): Promise<void> {
   const read = async (path: string) =>
-    JSON.parse(await Deno.readTextFile(join(root, path)));
+    JSON.parse(await readFile(join(root, path), "utf8"));
   const pin = await read("upstream.json");
   assert.match(pin.version, binaryVersionPattern);
   assert.match(pin.ref, /^[a-f0-9]{40}$/);
@@ -22,19 +24,21 @@ export async function checkVersions(root = "."): Promise<void> {
     assert.deepEqual(pkg.cpu, [cpu]);
     assert.deepEqual(pkg.libc, os === "linux" ? [libc ?? "glibc"] : undefined);
   }
-  const specifier = `npm:@deerdaily/bot-api-binaries@${pin.version}`;
-  assert.ok(
-    (await Deno.readTextFile(join(root, "packages/launcher/src/binary.ts")))
-      .includes(
-        `from "${specifier}"`,
-      ),
-    `Launcher source is missing the expected import: ${specifier}`,
+  const launcher = await read("packages/launcher/package.json");
+  assert.equal(launcher.name, "@deerdaily/bot-api");
+  assert.equal(
+    launcher.dependencies?.["@deerdaily/bot-api-binaries"],
+    pin.version,
+    `Launcher package.json must pin @deerdaily/bot-api-binaries@${pin.version}`,
   );
-  const target = (await read("deno.local.json")).imports?.[specifier];
+  const binarySource = await readFile(
+    join(root, "packages/launcher/src/binary.ts"),
+    "utf8",
+  );
   assert.ok(
-    typeof target === "string" && target.trim().length > 0,
-    `Local import map needs a non-empty target for ${specifier}`,
+    binarySource.includes('from "@deerdaily/bot-api-binaries"'),
+    'Launcher source is missing the expected import: from "@deerdaily/bot-api-binaries"',
   );
   console.log(`Binary packages and launcher pin agree: ${pin.version}`);
 }
-if (import.meta.main) await checkVersions();
+if (isMain(import.meta.url)) await checkVersions();

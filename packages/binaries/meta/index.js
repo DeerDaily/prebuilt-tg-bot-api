@@ -5,11 +5,10 @@ import process from "node:process";
 
 const require = createRequire(import.meta.url);
 
-/** Detect the host C library without executing a shell or requiring --allow-sys. */
+/** Detect the host C library without executing a shell. */
 export function detectLibc() {
-  // Prefer the runtime's libc on Node: glibc hosts can also have musl installed.
-  // Deno's compatibility report needs --allow-sys, so use filesystem probes there.
-  if (!("Deno" in globalThis) && process.report?.getReport) {
+  // Prefer the runtime's libc: glibc hosts can also have musl installed.
+  if (process.report?.getReport) {
     try {
       const report = process.report.getReport();
       if (report.header?.glibcVersionRuntime) return "glibc";

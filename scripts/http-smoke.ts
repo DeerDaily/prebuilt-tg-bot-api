@@ -1,18 +1,44 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createConnection, createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import process from "node:process";
 import {
   type BotApiServer,
   startBotApiServer,
 } from "../packages/launcher/mod.ts";
+import { isMain } from "./command.ts";
 
-async function listening(port: number): Promise<boolean> {
-  try {
-    const connection = await Deno.connect({ hostname: "127.0.0.1", port });
-    connection.close();
-    return true;
-  } catch (error) {
-    if (error instanceof Deno.errors.ConnectionRefused) return false;
-    throw error;
+function listening(port: number): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection({ host: "127.0.0.1", port });
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once("error", (error: NodeJS.ErrnoException) => {
+      socket.destroy();
+      if (error.code === "ECONNREFUSED") resolve(false);
+      else reject(error);
+    });
+  });
+}
+
+async function unusedPort(): Promise<number> {
+  const listener = createServer();
+  listener.listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  const address = listener.address();
+  if (!address || typeof address === "string") {
+    throw new Error("Expected TCP address");
   }
+  const { port } = address;
+  await new Promise<void>((resolve, reject) =>
+    listener.close((error) => error ? reject(error) : resolve())
+  );
+  return port;
 }
 
 /** Injectable only to exercise CI smoke failures with JavaScript fixtures. */
@@ -21,14 +47,12 @@ export async function httpSmokeAttempt(
 ): Promise<void> {
   // The native server cannot inherit a reserved socket, so validate the response
   // and listener ownership, and let the caller retry a port collision.
-  const listener = Deno.listen({ hostname: "127.0.0.1", port: 0 });
-  const port = listener.addr.port;
-  listener.close();
-  const dir = await Deno.makeTempDir();
+  const port = await unusedPort();
+  const dir = await mkdtemp(join(tmpdir(), "bot-api-http-smoke-"));
   let server: BotApiServer | undefined;
   try {
-    const apiId = Deno.env.get("TELEGRAM_API_ID");
-    const apiHash = Deno.env.get("TELEGRAM_API_HASH");
+    const apiId = process.env.TELEGRAM_API_ID;
+    const apiHash = process.env.TELEGRAM_API_HASH;
     const credentialed = Boolean(apiId && apiHash);
     server = launch({
       apiId: credentialed ? apiId! : 1,
@@ -53,7 +77,10 @@ export async function httpSmokeAttempt(
         `http://127.0.0.1:${port}/bot000:placeholder/getMe`,
         { signal: AbortSignal.timeout(10_000) },
       );
-      const body = await result.json();
+      const body = await result.json() as {
+        ok: boolean;
+        error_code: number;
+      };
       assert.equal(body.ok, false);
       assert.equal(body.error_code, result.status);
       console.log(`Credentialed getMe responded: ${result.status}`);
@@ -73,14 +100,14 @@ export async function httpSmokeAttempt(
       await server?.stop();
     } finally {
       // A just-terminated Windows process can briefly keep its files locked.
-      await Deno.remove(dir, { recursive: true }).catch((error) =>
+      await rm(dir, { recursive: true, force: true }).catch((error) =>
         console.warn(`Could not remove ${dir}: ${error}`)
       );
     }
   }
 }
 
-if (import.meta.main) {
+if (isMain(import.meta.url)) {
   const errors: unknown[] = [];
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {

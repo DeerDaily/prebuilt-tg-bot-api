@@ -116,16 +116,23 @@ try {
       cwd: consumer,
       env: npmEnv,
     });
-    const hostTarget = targetFor(process.platform, process.arch);
+    let hostTarget: string | undefined;
+    try {
+      hostTarget = targetFor(process.platform, process.arch);
+    } catch {
+      // Unsupported hosts should install only the launcher and meta-package.
+    }
     const expected = new Set([
       "@deerdaily/bot-api",
       "@deerdaily/bot-api-binaries",
-      `@deerdaily/bot-api-${hostTarget}`,
+      ...(hostTarget ? [`@deerdaily/bot-api-${hostTarget}`] : []),
     ]);
     assert.deepEqual(
       downloaded,
       expected,
-      "npm should download only the launcher, meta-package, and matching platform package",
+      hostTarget
+        ? "npm should download only the launcher, meta-package, and matching platform package"
+        : "npm should download only the launcher and meta-package on unsupported hosts",
     );
     // Verify the published package exports map from a consumer directory.
     await command(process.execPath, [
@@ -197,7 +204,10 @@ try {
     });
     assert.equal(shimOutput.trim(), "shim-ok");
     console.log(
-      `Validated npm package install, exports, bin shim, and optional dependency filtering for ${hostTarget}`,
+      `Validated npm package install, exports, bin shim, and optional dependency filtering for ${
+        hostTarget ??
+        `${process.platform}-${process.arch} (unsupported native target)`
+      }`,
     );
   } finally {
     await registry.shutdown();

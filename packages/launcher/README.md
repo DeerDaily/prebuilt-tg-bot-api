@@ -15,5 +15,5 @@ flags.
 For programmatic use, import `startBotApiServer` from `@deerdaily/bot-api`.
 Set `TELEGRAM_BOT_API_BINARY` to use an existing server executable.
 
-See the [repository README](https://github.com/KnightNiwrem/prebuilt-tg-bot-api)
+See the [repository README](https://github.com/DeerDaily/prebuilt-tg-bot-api)
 for supported platforms and deployment guidance.

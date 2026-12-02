@@ -142,7 +142,7 @@ test("staging checkpoints partial progress and never restages known stages", asy
     },
     save: () => Promise.resolve(),
   });
-  assert.equal(calls, 4);
+  assert.equal(calls, release.packages.length - 2);
 });
 
 test("staging skips identical public versions but stops on a checksum conflict", async () => {
@@ -198,7 +198,7 @@ test("approval binds a stage to the saved package, version, tag and checksum", (
   assert.throws(() => matchStage(release, stage));
 });
 
-test("meta-package approval requires all five exact public integrities", async () => {
+test("meta-package approval requires every platform's exact public integrity", async () => {
   const release = fixture();
   const meta = release.packages.at(-1)!;
   const visited: string[] = [];
@@ -263,7 +263,7 @@ test("launcher releases require one launcher package, binaryVersion, and no nati
   );
 });
 
-test("launcher staging and approval require all six public binary packages", async () => {
+test("launcher staging and approval require all public binary packages", async () => {
   const visited: string[] = [];
   await requirePublicBinaries("10.3.0", (pkg) => {
     visited.push(`${pkg.name}@${pkg.version}`);

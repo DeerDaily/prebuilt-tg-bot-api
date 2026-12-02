@@ -9,7 +9,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/KnightNiwrem/prebuilt-tg-bot-api.git",
+    "url": "git+https://github.com/DeerDaily/prebuilt-tg-bot-api.git",
     "directory": "packages/binaries/win32-x64"
   },
   "os": [

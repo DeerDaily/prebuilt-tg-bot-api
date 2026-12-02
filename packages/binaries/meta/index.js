@@ -8,11 +8,12 @@ const require = createRequire(import.meta.url);
 /** Return the npm platform suffix, rejecting unsupported combinations. */
 export function targetFor(platform, arch) {
   if (
-    (platform === "linux" || platform === "darwin") &&
+    platform === "linux" &&
     (arch === "x64" || arch === "arm64")
   ) {
     return `${platform}-${arch}`;
   }
+  if (platform === "darwin" && arch === "arm64") return "darwin-arm64";
   if (platform === "win32" && arch === "x64") return "win32-x64";
   throw new Error(
     `Unsupported Telegram Bot API target: ${platform}-${arch}. When using the launcher, set TELEGRAM_BOT_API_BINARY to a custom build.`,

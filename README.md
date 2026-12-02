@@ -82,7 +82,6 @@ optional dependencies enabled when installing.
 | ---------------------- | ------------------------- |
 | `bot-api-linux-x64`    | Linux x64 (glibc & musl)  |
 | `bot-api-linux-arm64`  | Linux arm64 (glibc & musl)|
-| `bot-api-darwin-x64`   | macOS 15+ Intel           |
 | `bot-api-darwin-arm64` | macOS 15+ Apple Silicon   |
 | `bot-api-win32-x64`    | Windows x64               |
 
@@ -95,8 +94,9 @@ libraries remain necessary.
 The launcher uses the package manager's cache, with no install scripts, custom
 downloader, or persistent binary cache of its own.
 
-macOS 13/14, Windows arm64, and other unlisted targets are unsupported by these
-packages. Use a compatible custom binary on an unsupported platform.
+Intel macOS, macOS 13/14, Windows arm64, and other unlisted targets are
+unsupported by these packages. Use a compatible custom binary on an unsupported
+platform.
 
 ## Existing binaries and offline use
 

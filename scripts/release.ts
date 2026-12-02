@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { targets } from "./targets.ts";
 import { binaryVersionPattern } from "./versions.ts";
 
-export const repository = "KnightNiwrem/prebuilt-tg-bot-api";
+export const repository = "DeerDaily/prebuilt-tg-bot-api";
 export const registry = "https://registry.npmjs.org";
 export type ReleaseKind = "binaries" | "launcher";
 export interface ReleasePackage {
@@ -251,7 +251,7 @@ export async function requireApprovalDependencies(
   }
 }
 
-/** Require all six pinned binary packages to be public on npm before staging or approving a launcher. */
+/** Require all pinned binary packages to be public on npm before staging or approving a launcher. */
 export async function requirePublicBinaries(
   version: string,
   lookup: (

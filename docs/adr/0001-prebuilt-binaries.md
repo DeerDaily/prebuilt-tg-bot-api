@@ -4,7 +4,7 @@ Status: implemented; first public registry release requires maintainer setup.
 
 ## Decision
 
-Ship unmodified `tdlib/telegram-bot-api` as five native npm packages, a small
+Ship unmodified `tdlib/telegram-bot-api` as four native npm packages, a small
 npm resolver meta-package, and an independently versioned npm launcher generated
 from TypeScript source for Node.js. Package names encode OS and CPU; versions
 describe upstream releases. The meta-package lists exact optional dependencies,
@@ -44,7 +44,10 @@ required.
   one package per CPU (`linux-x64`, `linux-arm64`) with no `"libc"` constraint,
   avoiding redundant `-musl` packages and runtime libc detection. Native arm64
   runners avoid cross-toolchain complexity.
-- **macOS:** link OpenSSL/zlib statically; keep the system C/C++ frameworks.
+- **macOS:** support Apple Silicon only, using Blacksmith macOS 15 runners for
+  native builds and smoke tests (ordinary CI stays on GitHub-hosted `macos-15`).
+  Intel macOS is no longer supported.
+  Link OpenSSL/zlib statically; keep the system C/C++ frameworks.
   Target macOS 15+, matching the native CI runners and Homebrew bottles. The
   initial 13.0 deployment flag did not make the prebuilt dependency objects
   compatible with macOS 13: the linker warned that they targeted macOS 15.

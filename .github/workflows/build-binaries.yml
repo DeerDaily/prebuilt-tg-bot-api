@@ -34,7 +34,7 @@ jobs:
     needs: verify-reuse
     strategy:
       matrix:
-        target: [linux-x64, linux-arm64, darwin-x64, darwin-arm64, win32-x64]
+        target: [linux-x64, linux-arm64, darwin-arm64, win32-x64]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -54,17 +54,15 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      # Linux builds are fully static; the glibc and musl packages share them.
+      # Linux builds are fully static and serve both glibc and musl hosts.
       matrix:
         include:
           - target: linux-x64
             runner: ubuntu-24.04
           - target: linux-arm64
             runner: ubuntu-24.04-arm
-          - target: darwin-x64
-            runner: macos-15-intel
           - target: darwin-arm64
-            runner: macos-15
+            runner: blacksmith-6vcpu-macos-15
           - target: win32-x64
             runner: windows-latest
     runs-on: ${{ matrix.runner }}

@@ -18,14 +18,13 @@ echo "$OPENSSL_SHA256  $RUNNER_TEMP/openssl.tar.gz" | shasum -a 256 -c -
 tar -xzf "$RUNNER_TEMP/openssl.tar.gz" -C "$RUNNER_TEMP"
 case "$(uname -m)" in
   arm64) openssl_target=darwin64-arm64-cc ;;
-  x86_64) openssl_target=darwin64-x86_64-cc ;;
   *) echo "Unsupported macOS architecture: $(uname -m)" >&2; exit 1 ;;
 esac
 (
   cd "$RUNNER_TEMP/openssl-$OPENSSL_VERSION"
   ./Configure "$openssl_target" no-shared no-tests no-docs \
     --prefix="$openssl_prefix" --openssldir=/etc/ssl
-  make -j3 build_libs
+  make -j6 build_libs
   make install_dev
 )
 
@@ -35,7 +34,7 @@ cmake -S upstream -B "$RUNNER_TEMP/bot-api-build" -G Ninja \
   -DZLIB_LIBRARY="$(brew --prefix zlib)/lib/libz.a" \
   -DZLIB_INCLUDE_DIR="$(brew --prefix zlib)/include"
 build_log="$RUNNER_TEMP/bot-api-build.log"
-cmake --build "$RUNNER_TEMP/bot-api-build" --target telegram-bot-api --parallel 3 2>&1 | tee "$build_log"
+cmake --build "$RUNNER_TEMP/bot-api-build" --target telegram-bot-api --parallel 6 2>&1 | tee "$build_log"
 if grep -E 'was built for newer .* than being linked' "$build_log"; then
   echo 'A dependency exceeds the macOS deployment target; rebuild it or review the supported OS baseline.' >&2
   exit 1

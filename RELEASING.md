@@ -7,29 +7,29 @@ authenticated GitHub CLI. Run `npm login` interactively with account 2FA. Normal
 releases use short-lived OIDC in CI and interactive npm approval locally. Do not
 configure `NPM_TOKEN` or `NODE_AUTH_TOKEN` in Actions.
 
-1. Provision the seven npm package names under `@deerdaily`: `bot-api-linux-x64`,
-   `bot-api-linux-arm64`, `bot-api-darwin-x64`, `bot-api-darwin-arm64`,
+1. Provision the six npm package names under `@deerdaily`: `bot-api-linux-x64`,
+   `bot-api-linux-arm64`, `bot-api-darwin-arm64`,
    `bot-api-win32-x64`, `bot-api-binaries`, and `bot-api`. npm requires an
    existing package before trusted publishing can be configured. This repository
    has already bootstrapped these packages with nonfunctional `0.0.0-bootstrap.0`
    packages containing only metadata, README, and license (the retired
-   `bot-api-linux-x64-musl` and `bot-api-linux-arm64-musl` skeletons are no
-   longer used). **Do not repeat that publication or point production
-   dependencies at it.** npm assigned both `bootstrap` and `latest` to those
+   `bot-api-linux-x64-musl`, `bot-api-linux-arm64-musl`, and `bot-api-darwin-x64`
+   skeletons are no longer used). **Do not repeat that publication or point
+   production dependencies at it.** npm assigned both `bootstrap` and `latest` to those
    initial skeletons; the first approved functional versions will replace
    `latest`.
 2. Create GitHub's `release` environment. Allow only branch `main`, require the
    maintainer as reviewer, and disable administrator bypass. A sole maintainer
    needs **Prevent self-review** disabled to approve their own dispatches.
-3. For each of the six platform/meta packages, set an npm GitHub Actions
-   trusted publisher with owner `KnightNiwrem`, repository
+3. For each of the five platform/meta packages, set an npm GitHub Actions
+   trusted publisher with owner `DeerDaily`, repository
    `prebuilt-tg-bot-api`, workflow `publish-binaries.yml`, and environment
    `release`. For `@deerdaily/bot-api`, use `publish-launcher.yml` instead.
 4. Enable **staged publishing only**, and disable direct publishing on every
    trusted publisher. The CLI equivalent is:
 
    ```sh
-   npm trust github <package> --repository KnightNiwrem/prebuilt-tg-bot-api --file <workflow.yml> --environment release --allow-stage-publish
+   npm trust github <package> --repository DeerDaily/prebuilt-tg-bot-api --file <workflow.yml> --environment release --allow-stage-publish
    npm trust list <package> --json
    ```
 
@@ -42,11 +42,13 @@ configure `NPM_TOKEN` or `NODE_AUTH_TOKEN` in Actions.
    native build/smoke matrix for that exact commit, then follow the binary
    staging steps below. Setup does not itself publish functional versions.
 
-As checked on 2026-09-26, the npm trusted publishers have the intended
-workflow/environment and only `createStagedPackage`. The GitHub environment has
-the intended restrictions. The maintainer reports completing npm's separate 2FA
-setting; that setting was not independently exposed by the read-only checks used
-here.
+Before the repository transfer, checks on 2026-09-26 confirmed that npm trusted
+publishers had the intended workflow/environment and only `createStagedPackage`.
+The GitHub environment had the intended restrictions. The maintainer reports
+completing npm's separate 2FA setting; that setting was not independently
+exposed by the read-only checks used here. After the transfer, update each npm
+trusted publisher to the owner and repository above before staging another
+release.
 
 No publishing credentials are needed for ordinary CI or native builds. Smoke
 tests use a temporary loopback registry. Ordinary CI also validates npm package
@@ -62,7 +64,7 @@ References: [npm staged publishing](https://docs.npmjs.com/staged-publishing/),
 ## Two version streams
 
 `upstream.json` records the source commit, optional tag, and native package
-version. All five platform packages and the meta-package use the same exact
+version. All four platform packages and the meta-package use the same exact
 version. A rebuild of the same upstream version uses `-build.N`; never overwrite
 a published version. The launcher is versioned separately in
 `packages/launcher/package.json` and published to npm. A launcher-only fix must
@@ -108,7 +110,7 @@ artifacts must match its exact SHA.
    gh run watch <build-run-id> --exit-status
    ```
 
-   Builds produce five native artifacts supplying five platform packages.
+   Builds produce four native artifacts supplying four platform packages.
    Native builds, downloads, and packaging stay in CI.
 2. Preview, then dispatch staging with the successful build run ID:
 
@@ -132,7 +134,7 @@ artifacts must match its exact SHA.
 
    The manifest records the commit, build run, versions, tags, stage IDs, and
    tarball SHA-512/SHA-1 hashes. Metadata is saved even after partial staging.
-4. For each of the **five platform packages first**, inspect and approve its
+4. For each of the **four platform packages first**, inspect and approve its
    explicitly selected stage ID:
 
    ```sh
@@ -146,7 +148,7 @@ artifacts must match its exact SHA.
    the recorded stage ID when available. It never calls `npm stage download`.
    Approval promotes the payload npm already holds.
 5. Repeat approval for `@deerdaily/bot-api-binaries` **last**. The task refuses
-   until all five exact platform versions are public with matching integrity.
+   until all four exact platform versions are public with matching integrity.
    Registry propagation can lag; wait and retry a metadata check if necessary.
 6. Dispatch finalization and approve its GitHub environment job:
 
@@ -154,7 +156,7 @@ artifacts must match its exact SHA.
    npm run release -- finalize-binaries <staging-run-id>
    ```
 
-   CI restores the exact saved bundle, verifies all six public npm
+   CI restores the exact saved bundle, verifies all five public npm
    integrities, and creates `binaries-v<version>` at the original commit. The
    GitHub Release includes raw servers, `SHA256SUMS`, and `LICENSES.tar.gz`. It
    stays a draft until asset uploads finish. A staging run never creates a final
@@ -202,7 +204,7 @@ public GitHub Release must have matching asset digests. Missing/expired
 artifacts or a different commit are errors, not permission to rebuild under that
 version.
 
-When all five native jobs passed but packaging/smoke code needed changes, reuse
+When all four native jobs passed but packaging/smoke code needed changes, reuse
 the prior CI artifacts:
 
 ```sh
@@ -226,7 +228,7 @@ on the new commit. Changed native inputs require a fresh build.
    ```
 
    Approve the GitHub environment job. CI runs `verify` and `versions`,
-   generates and archives the Node launcher, verifies that all six pinned
+   generates and archives the Node launcher, verifies that all five pinned
    binary packages are public on npm, and stages npm through OIDC. TypeScript
    conversion never rebuilds the server.
 2. Review and approve the npm launcher:
@@ -248,7 +250,9 @@ needs no native build.
 
 Linux uses native x64/arm64 runners and Alpine 3.22 with static OpenSSL, zlib,
 musl, and compiler runtimes. Each Linux package omits `"libc"` so the same
-static binary serves both glibc and musl hosts. macOS targets 15+ on native Intel/Apple Silicon macOS 15 runners, with
+static binary serves both glibc and musl hosts. macOS targets 15+ on Apple Silicon
+using `blacksmith-6vcpu-macos-15` for native builds and smoke tests (ordinary CI
+uses `macos-15`), with
 static OpenSSL (pinned source release, system CA paths) and Homebrew zlib,
 system libraries, and ad-hoc code signing. The build rejects linker warnings
 about dependencies built for a newer macOS than the deployment target.

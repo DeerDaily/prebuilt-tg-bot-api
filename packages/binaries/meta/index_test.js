@@ -7,17 +7,18 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { targetFor } from "./index.js";
 
-test("all five supported targets", () => {
+test("all four supported targets", () => {
   for (const arch of ["x64", "arm64"]) {
     assert.equal(targetFor("linux", arch), `linux-${arch}`);
-    assert.equal(targetFor("darwin", arch), `darwin-${arch}`);
   }
+  assert.equal(targetFor("darwin", "arm64"), "darwin-arm64");
   assert.equal(targetFor("win32", "x64"), "win32-x64");
 });
 
 test("unsupported targets name the failing platform", () => {
   for (
     const [os, arch] of [
+      ["darwin", "x64"],
       ["win32", "arm64"],
       ["linux", "ia32"],
       ["freebsd", "x64"],

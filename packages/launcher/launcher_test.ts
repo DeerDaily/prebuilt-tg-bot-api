@@ -9,8 +9,6 @@ import { fileURLToPath } from "node:url";
 import { argumentsFor, createServer, readinessHost } from "./src/api.ts";
 import { spawnServer } from "./src/process.ts";
 import { resolveBinary } from "./src/binary.ts";
-import type * as Source from "./src/api.ts";
-import type * as Published from "./api.d.ts";
 
 const fixture = fileURLToPath(new URL("./fixtures/server.ts", import.meta.url));
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -164,22 +162,6 @@ function processGroup(pid: number): Promise<number> {
     });
   });
 }
-
-type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends
-  (<T>() => T extends B ? 1 : 2) ? true : false;
-
-test("npm declarations match the TypeScript source", () => {
-  // Checked at compile time; a drifting api.d.ts fails `npm run check`.
-  const same: [
-    Equal<Source.BotApiOptions, Published.BotApiOptions>,
-    Equal<Source.BotApiServer, Published.BotApiServer>,
-    Equal<
-      typeof Source.startBotApiServer,
-      typeof Published.startBotApiServer
-    >,
-  ] = [true, true, true];
-  assert.deepEqual(same, [true, true, true]);
-});
 
 test("override skips absent platform package resolution", () => {
   withRuntime(() => assert.equal(resolveBinary(), process.execPath));

@@ -26,7 +26,11 @@ export function resolveBinaryPath() {
     ? "telegram-bot-api.exe"
     : "telegram-bot-api";
   try {
-    const binary = join(dirname(require.resolve(name)), "bin", executable);
+    const binary = join(
+      dirname(require.resolve(`${name}/package.json`)),
+      "bin",
+      executable,
+    );
     if (!existsSync(binary)) throw new Error(`Missing executable: ${binary}`);
     return binary;
   } catch (cause) {

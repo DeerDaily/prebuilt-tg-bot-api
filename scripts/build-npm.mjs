@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { stripTypeScriptTypes } from "node:module";
-import { chmod, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { execFileSync } from "node:child_process";
+import { chmod, copyFile, readFile, rm, writeFile } from "node:fs/promises";
+import process from "node:process";
+import { fileURLToPath } from "node:url";
 
 const manifest = JSON.parse(
   await readFile("packages/launcher/package.json", "utf8"),
@@ -13,26 +14,17 @@ assert.equal(
   "packages/launcher/package.json binary dependency must match upstream.json",
 );
 
-for (
-  const file of [
-    "cli.ts",
-    "mod.ts",
-    "src/api.ts",
-    "src/process.ts",
-    "src/binary.ts",
-  ]
-) {
-  const source = (await readFile(`packages/launcher/${file}`, "utf8"))
-    .replace(/(["'])(\.\.?\/[^"']+)\.ts\1/g, "$1$2.js$1");
-  const path = `dist/npm-launcher/${file.replace(/\.ts$/, ".js")}`;
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, stripTypeScriptTypes(source));
-}
+await rm("dist/npm-launcher", { recursive: true, force: true });
+const tsc = fileURLToPath(
+  new URL("../node_modules/typescript/bin/tsc", import.meta.url),
+);
+execFileSync(process.execPath, [tsc, "-p", "tsconfig.build.json"], {
+  stdio: "inherit",
+});
 await chmod("dist/npm-launcher/cli.js", 0o755);
 for (const file of ["README.md", "LICENSE"]) {
   await copyFile(`packages/launcher/${file}`, `dist/npm-launcher/${file}`);
 }
-await copyFile("packages/launcher/api.d.ts", "dist/npm-launcher/mod.d.ts");
 const { private: _private, ...publishManifest } = manifest;
 await writeFile(
   "dist/npm-launcher/package.json",

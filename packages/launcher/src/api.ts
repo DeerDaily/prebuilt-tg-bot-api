@@ -33,6 +33,7 @@ export interface BotApiServer {
   stop(): Promise<void>;
 }
 
+/** @internal */
 export function argumentsFor(options: BotApiOptions): string[] {
   const args = [
     "--api-id",
@@ -75,6 +76,7 @@ function probe(
   });
 }
 
+/** @internal */
 export function readinessHost(host = "127.0.0.1"): string {
   if (isIP(host) === 4 && host === "0.0.0.0") return "127.0.0.1";
   if (isIP(host) === 6 && /^[0:.]+$/.test(host.split("%")[0])) return "::1";
@@ -89,11 +91,19 @@ export function startBotApiServer(options: BotApiOptions): BotApiServer {
   return createServer(options, spawnServer);
 }
 
-/** Internal injection point for lifecycle tests using a script instead of C++. */
+/**
+ * Internal injection point for lifecycle tests using a script instead of C++.
+ * @internal
+ */
 export function createServer(
   options: BotApiOptions,
   launch: (args: readonly string[]) => RunningProcess,
-  connect: typeof probe = probe,
+  connect: (
+    host: string,
+    port: number,
+    signal: AbortSignal,
+    timeoutMs: number,
+  ) => Promise<boolean> = probe,
 ): BotApiServer {
   const port = options.port ?? 8081;
   if (!Number.isInteger(port) || port < 1 || port > 65535) {

@@ -103,7 +103,7 @@ async function prepare(kind: ReleaseKind): Promise<void> {
   let packed: PackedPackage[];
   if (kind === "binaries") {
     release.buildRunId = numericId(process.env.BUILD_RUN_ID!);
-    await assemble();
+    await assemble({ includeLauncher: false });
     packed = JSON.parse(await readFile("dist/packages.json", "utf8"));
     await command("tar", [
       "-czf",

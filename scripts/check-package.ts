@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 import { targetFor } from "../packages/binaries/meta/index.js";
 import type { PackedPackage } from "./assemble.ts";
 import { command } from "./command.ts";
@@ -32,7 +33,7 @@ try {
     for (
       const file of target === "meta"
         ? ["package.json", "index.js", "index.d.ts", "LICENSE"]
-        : ["package.json", "index.js", "index.d.ts"]
+        : ["package.json"]
     ) {
       await copyFile(
         `packages/binaries/${target}/${file}`,
@@ -130,8 +131,55 @@ try {
     await command(process.execPath, [
       "--input-type=module",
       "-e",
-      'import { startBotApiServer as rootApi } from "@deerdaily/bot-api"; import { startBotApiServer } from "@deerdaily/bot-api/api"; if (typeof rootApi !== "function" || rootApi !== startBotApiServer) process.exit(1);',
+      'import { startBotApiServer } from "@deerdaily/bot-api"; if (typeof startBotApiServer !== "function") process.exit(1); try { await import("@deerdaily/bot-api/api"); process.exit(1); } catch (error) { if (error?.code !== "ERR_PACKAGE_PATH_NOT_EXPORTED") throw error; }',
     ], { cwd: consumer });
+    // Verify published declarations are self-contained without @types/node or
+    // relative .ts import specifiers (works with skipLibCheck: false).
+    const declarationPath = join(
+      consumer,
+      "node_modules",
+      "@deerdaily",
+      "bot-api",
+      "src",
+      "api.d.ts",
+    );
+    const declaration = await readFile(declarationPath, "utf8");
+    assert.doesNotMatch(
+      declaration,
+      /\bimport\b|\bcreateServer\b|\bAbortSignal\b|\.ts["']/,
+      "Published declarations should expose only the public self-contained API",
+    );
+    await writeFile(
+      join(consumer, "check-types.ts"),
+      [
+        'import { type BotApiOptions, type BotApiServer, startBotApiServer } from "@deerdaily/bot-api";',
+        'const options: BotApiOptions = { apiId: 1, apiHash: "test" };',
+        "const start: (options: BotApiOptions) => BotApiServer = startBotApiServer;",
+        "void options;",
+        "void start;",
+        "",
+      ].join("\n"),
+    );
+    await writeFile(
+      join(consumer, "tsconfig.json"),
+      JSON.stringify({
+        compilerOptions: {
+          target: "ES2024",
+          module: "NodeNext",
+          moduleResolution: "NodeNext",
+          lib: ["ES2024"],
+          types: [],
+          strict: true,
+          skipLibCheck: false,
+          noEmit: true,
+        },
+        files: ["check-types.ts"],
+      }),
+    );
+    const tsc = fileURLToPath(
+      new URL("../node_modules/typescript/bin/tsc", import.meta.url),
+    );
+    await command(process.execPath, [tsc, "-p", join(consumer, "tsconfig.json")]);
     // Verify npm's installed bin shim executes the CLI on all platforms.
     const shimOutput = await command("npm", [
       "exec",

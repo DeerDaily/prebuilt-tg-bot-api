@@ -13,7 +13,6 @@ if (args.includes("--never-listen")) {
   server.listen(port, "127.0.0.1");
   const shutdown = () => {
     server.close();
-    server.closeAllConnections();
   };
   if (process.platform !== "win32") {
     let termCount = 0;

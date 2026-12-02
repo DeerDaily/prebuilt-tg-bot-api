@@ -87,7 +87,8 @@ versions never contain the platform name.
 
 ## Build, stage, and approve binaries
 
-The local `npm run release -- ...` commands only retrieve metadata. They never
+The local `npm run release -- ...` commands retrieve metadata, dispatch release
+workflows, or approve npm stages depending on the subcommand. They never
 install the launcher's native dependencies or download package tarballs.
 `npm run release -- --help` lists the commands. Add `--dry-run` to preview a
 dispatch or validate an approval without performing it.

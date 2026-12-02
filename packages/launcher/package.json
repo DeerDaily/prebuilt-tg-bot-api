@@ -13,18 +13,14 @@
   },
   "exports": {
     ".": {
-      "types": "./mod.d.ts",
-      "default": "./mod.js"
-    },
-    "./api": {
-      "types": "./mod.d.ts",
+      "types": "./src/api.d.ts",
       "default": "./mod.js"
     }
   },
   "files": [
     "*.js",
-    "*.d.ts",
-    "src",
+    "src/*.js",
+    "src/api.d.ts",
     "README.md",
     "LICENSE"
   ],

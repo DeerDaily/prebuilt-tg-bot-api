@@ -32,10 +32,10 @@ seconds later.
 
 ## Programmatic API
 
-Install `@deerdaily/bot-api` with npm and import from `@deerdaily/bot-api/api`:
+Install `@deerdaily/bot-api` with npm and import from `@deerdaily/bot-api`:
 
 ```ts
-import { startBotApiServer } from "@deerdaily/bot-api/api";
+import { startBotApiServer } from "@deerdaily/bot-api";
 
 const server = startBotApiServer({
   apiId: 12345,

@@ -53,10 +53,8 @@ test("resolves the installed platform binary and rejects missing ones", {
       join(pkg, "package.json"),
       JSON.stringify({
         name: `@deerdaily/bot-api-${hostTarget}`,
-        main: "index.js",
       }),
     );
-    fs.writeFileSync(join(pkg, "index.js"), "");
     const binary = join(pkg, "bin", executable);
     fs.copyFileSync(
       new URL("./index.js", import.meta.url),

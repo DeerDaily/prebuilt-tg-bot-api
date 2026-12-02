@@ -21,7 +21,10 @@ export interface PackedPackage {
   manifest: Record<string, unknown>;
 }
 
-export async function assemble(): Promise<void> {
+export async function assemble(
+  options: { includeLauncher?: boolean } = {},
+): Promise<void> {
+  const { includeLauncher = true } = options;
   await checkVersions();
   await mkdir("dist/packages", { recursive: true });
   await mkdir("dist/release", { recursive: true });
@@ -64,15 +67,16 @@ export async function assemble(): Promise<void> {
       `dist/release/LICENSES/${license}`,
     );
   }
-  await command(process.execPath, ["scripts/build-npm.mjs"]);
+  if (includeLauncher) {
+    await command(process.execPath, ["scripts/build-npm.mjs"]);
+  }
   const packed: PackedPackage[] = [];
-  for (
-    const directory of [
-      ...targets.map((target) => `packages/binaries/${target}`),
-      "packages/binaries/meta",
-      "dist/npm-launcher",
-    ]
-  ) {
+  const directories = [
+    ...targets.map((target) => `packages/binaries/${target}`),
+    "packages/binaries/meta",
+    ...(includeLauncher ? ["dist/npm-launcher"] : []),
+  ];
+  for (const directory of directories) {
     const manifest = JSON.parse(
       await readFile(join(directory, "package.json"), "utf8"),
     );

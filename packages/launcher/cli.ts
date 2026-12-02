@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Passthrough command-line entrypoint. For the API, import @deerdaily/bot-api/api. @module */
+/** Passthrough command-line entrypoint. For the API, import @deerdaily/bot-api. @module */
 import { realpathSync } from "node:fs";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -17,7 +17,7 @@ function isMain(): boolean {
   }
 }
 
-// Importing the package root must not start a server.
+// Importing this module must not start a server.
 if (isMain()) {
   try {
     process.exitCode = await spawnServer(process.argv.slice(2), {

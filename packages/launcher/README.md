@@ -12,7 +12,7 @@ The CLI passes every argument unchanged to the server. Consult the
 [upstream documentation](https://github.com/tdlib/telegram-bot-api#usage) for
 flags.
 
-For programmatic use, import `startBotApiServer` from `@deerdaily/bot-api/api`.
+For programmatic use, import `startBotApiServer` from `@deerdaily/bot-api`.
 Set `TELEGRAM_BOT_API_BINARY` to use an existing server executable.
 
 See the [repository README](https://github.com/KnightNiwrem/prebuilt-tg-bot-api)

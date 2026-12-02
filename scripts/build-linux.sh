@@ -10,7 +10,18 @@ cmake -S upstream -B /tmp/bot-api-build -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DOPENSSL_USE_STATIC_LIBS=TRUE \
   -DZLIB_USE_STATIC_LIBS=ON \
   "-DCMAKE_EXE_LINKER_FLAGS=-static -Wl,-z,stack-size=$thread_stack"
-cmake --build /tmp/bot-api-build --target telegram-bot-api --parallel 2
+cpus=$(nproc)
+mem_kib=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)
+# Budget ~3.5 GiB per GCC job so overlapping TDLib translation units do not OOM.
+mem_jobs=$((mem_kib / 3670016))
+jobs=$cpus
+if [ "$mem_jobs" -lt "$jobs" ]; then
+  jobs=$mem_jobs
+fi
+if [ "$jobs" -lt 1 ]; then
+  jobs=1
+fi
+cmake --build /tmp/bot-api-build --target telegram-bot-api --parallel "$jobs"
 mkdir -p dist
 apk info -v > dist/build-environment.txt
 cp /tmp/bot-api-build/telegram-bot-api dist/telegram-bot-api

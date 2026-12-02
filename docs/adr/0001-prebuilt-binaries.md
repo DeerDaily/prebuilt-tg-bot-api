@@ -42,8 +42,9 @@ required.
   version changes. Same-version rebuilds require `-build.N`.
 - **Linux:** fully static musl servers work on both glibc and musl hosts. Ship
   one package per CPU (`linux-x64`, `linux-arm64`) with no `"libc"` constraint,
-  avoiding redundant `-musl` packages and runtime libc detection. Native arm64
-  runners avoid cross-toolchain complexity.
+  avoiding redundant `-musl` packages and runtime libc detection. Native x64 and
+  arm64 Blacksmith runners handle native builds without cross-toolchain
+  complexity (ordinary CI and smoke tests stay on GitHub-hosted runners).
 - **macOS:** support Apple Silicon only, using Blacksmith macOS 15 runners for
   native builds and smoke tests (ordinary CI stays on GitHub-hosted `macos-15`).
   Intel macOS is no longer supported.
@@ -57,7 +58,9 @@ required.
   provides a valid code signature, not notarization or automatic quarantine
   removal. Document the xattr fallback honestly.
 - **Windows:** upstream explicitly documents MSVC/vcpkg builds. Keep x64 in the
-  build and smoke matrix; success is required before publication. Use static
+  build and smoke matrix using Blacksmith Windows runners for native builds
+  (ordinary CI and smoke tests stay on GitHub-hosted `windows-latest`); success
+  is required before publication. Use static
   vcpkg dependencies and terminate the child for supported console shutdown
   signals. Windows arm64 is outside the agreed native matrix. Upstream's CMake
   minimum leaves CMP0091 on its old behavior, which ignores

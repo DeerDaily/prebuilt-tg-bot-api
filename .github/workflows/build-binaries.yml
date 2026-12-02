@@ -58,13 +58,13 @@ jobs:
       matrix:
         include:
           - target: linux-x64
-            runner: ubuntu-24.04
+            runner: blacksmith-8vcpu-ubuntu-2404
           - target: linux-arm64
-            runner: ubuntu-24.04-arm
+            runner: blacksmith-8vcpu-ubuntu-2404-arm
           - target: darwin-arm64
             runner: blacksmith-6vcpu-macos-15
           - target: win32-x64
-            runner: windows-latest
+            runner: blacksmith-8vcpu-windows-2025
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

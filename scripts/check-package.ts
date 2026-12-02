@@ -134,7 +134,7 @@ try {
       'import { startBotApiServer } from "@deerdaily/bot-api"; if (typeof startBotApiServer !== "function") process.exit(1); try { await import("@deerdaily/bot-api/api"); process.exit(1); } catch (error) { if (error?.code !== "ERR_PACKAGE_PATH_NOT_EXPORTED") throw error; }',
     ], { cwd: consumer });
     // Verify published declarations are self-contained without @types/node or
-    // .ts import specifiers (compat with TS 4.9 and skipLibCheck: false).
+    // relative .ts import specifiers (works with skipLibCheck: false).
     const declarationPath = join(
       consumer,
       "node_modules",

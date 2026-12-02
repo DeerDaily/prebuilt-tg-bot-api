@@ -10,6 +10,10 @@ limitations belong in the [README](README.md).
 - [x] Bootstrap npm package entries and configure staging-only trusted
       publishers and the GitHub release environment described in
       [first-time maintainer setup](RELEASING.md#first-time-maintainer-setup).
+- [ ] Remove npm trusted publishers and deprecate (or unpublish, if eligible)
+      the retired `0.0.0-bootstrap.0` skeletons for
+      `@deerdaily/bot-api-linux-x64-musl` and
+      `@deerdaily/bot-api-linux-arm64-musl`.
 - [ ] Exercise the OIDC staging/approval flow on `main`. Private npm 2FA
       settings are maintainer-reported; the public/API audit cannot
       independently verify those settings.

@@ -68,8 +68,9 @@ verify optional-dependency platform filtering and package installation without
 creating public registry entries.
 
 Native changes are validated by `build-binaries.yml` and its smoke matrix in
-GitHub Actions. The matrix checks startup, package selection, and Alpine with
-native Node across all seven supported platform packages.
+GitHub Actions. The matrix checks startup and package selection across all five
+supported platform packages, and verifies Linux package installation and
+startup with native Node under Alpine.
 
 Optional credentials enable HTTP smoke tests. These checks do not establish
 clean-machine HTTPS trust, sustained-load behavior, or compatibility with every

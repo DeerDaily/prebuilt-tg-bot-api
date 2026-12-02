@@ -10,7 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import process from "node:process";
-import { detectLibc, targetFor } from "../packages/binaries/meta/index.js";
+import { targetFor } from "../packages/binaries/meta/index.js";
 import type { PackedPackage } from "./assemble.ts";
 import { command } from "./command.ts";
 import { testRegistry } from "./registry.ts";
@@ -115,11 +115,7 @@ try {
       cwd: consumer,
       env: npmEnv,
     });
-    const hostTarget = targetFor(
-      process.platform,
-      process.arch,
-      process.platform === "linux" ? detectLibc() : undefined,
-    );
+    const hostTarget = targetFor(process.platform, process.arch);
     const expected = new Set([
       "@deerdaily/bot-api",
       "@deerdaily/bot-api-binaries",

@@ -77,18 +77,6 @@ try {
   ], { cwd: directory, env });
   const installed = join(directory, "node_modules/@deerdaily/bot-api/cli.js");
   await help(process.execPath, [installed, "--help"], { env });
-  // Stage the installed package tree for the separate Alpine/Node smoke job.
-  if (target.endsWith("-musl")) {
-    await command("npm", [
-      "install",
-      "--force",
-      "--ignore-scripts",
-      "--no-audit",
-      "--no-fund",
-      `@deerdaily/bot-api-${target}@${pin.version}`,
-    ], { cwd: directory, env });
-    console.log("Native musl smoke runs under Alpine.");
-  }
   // Serve HTTP from the real binary; TELEGRAM_API_* secrets, when present,
   // are inherited and add a credentialed request.
   const binary = resolve(

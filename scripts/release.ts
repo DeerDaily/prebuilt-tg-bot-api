@@ -251,7 +251,7 @@ export async function requireApprovalDependencies(
   }
 }
 
-/** Require all eight pinned binary packages to be public on npm before staging or approving a launcher. */
+/** Require all six pinned binary packages to be public on npm before staging or approving a launcher. */
 export async function requirePublicBinaries(
   version: string,
   lookup: (

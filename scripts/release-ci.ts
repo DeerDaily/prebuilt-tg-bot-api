@@ -366,7 +366,7 @@ async function finalize(): Promise<void> {
     "draft=false",
   ]);
   console.log(
-    `Finalized ${tag} after matching all eight public npm integrities.`,
+    `Finalized ${tag} after matching all six public npm integrities.`,
   );
 }
 

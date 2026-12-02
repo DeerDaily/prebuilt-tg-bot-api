@@ -24,9 +24,7 @@
   },
   "optionalDependencies": {
     "@deerdaily/bot-api-linux-x64": "10.3.0",
-    "@deerdaily/bot-api-linux-x64-musl": "10.3.0",
     "@deerdaily/bot-api-linux-arm64": "10.3.0",
-    "@deerdaily/bot-api-linux-arm64-musl": "10.3.0",
     "@deerdaily/bot-api-darwin-x64": "10.3.0",
     "@deerdaily/bot-api-darwin-arm64": "10.3.0",
     "@deerdaily/bot-api-win32-x64": "10.3.0"

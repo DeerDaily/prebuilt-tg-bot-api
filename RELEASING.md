@@ -7,20 +7,21 @@ authenticated GitHub CLI. Run `npm login` interactively with account 2FA. Normal
 releases use short-lived OIDC in CI and interactive npm approval locally. Do not
 configure `NPM_TOKEN` or `NODE_AUTH_TOKEN` in Actions.
 
-1. Provision the nine npm package names under `@deerdaily`: `bot-api-linux-x64`,
-   `bot-api-linux-x64-musl`, `bot-api-linux-arm64`, `bot-api-linux-arm64-musl`,
-   `bot-api-darwin-x64`, `bot-api-darwin-arm64`, `bot-api-win32-x64`,
-   `bot-api-binaries`, and `bot-api`. npm requires an existing package before
-   trusted publishing can be configured. This repository has already
-   bootstrapped all nine with nonfunctional `0.0.0-bootstrap.0` packages
-   containing only metadata, README, and license. **Do not repeat that
-   publication or point production dependencies at it.** npm assigned both
-   `bootstrap` and `latest` to those initial skeletons; the first approved
-   functional versions will replace `latest`.
+1. Provision the seven npm package names under `@deerdaily`: `bot-api-linux-x64`,
+   `bot-api-linux-arm64`, `bot-api-darwin-x64`, `bot-api-darwin-arm64`,
+   `bot-api-win32-x64`, `bot-api-binaries`, and `bot-api`. npm requires an
+   existing package before trusted publishing can be configured. This repository
+   has already bootstrapped these packages with nonfunctional `0.0.0-bootstrap.0`
+   packages containing only metadata, README, and license (the retired
+   `bot-api-linux-x64-musl` and `bot-api-linux-arm64-musl` skeletons are no
+   longer used). **Do not repeat that publication or point production
+   dependencies at it.** npm assigned both `bootstrap` and `latest` to those
+   initial skeletons; the first approved functional versions will replace
+   `latest`.
 2. Create GitHub's `release` environment. Allow only branch `main`, require the
    maintainer as reviewer, and disable administrator bypass. A sole maintainer
    needs **Prevent self-review** disabled to approve their own dispatches.
-3. For each of the eight platform/meta packages, set an npm GitHub Actions
+3. For each of the six platform/meta packages, set an npm GitHub Actions
    trusted publisher with owner `KnightNiwrem`, repository
    `prebuilt-tg-bot-api`, workflow `publish-binaries.yml`, and environment
    `release`. For `@deerdaily/bot-api`, use `publish-launcher.yml` instead.
@@ -41,7 +42,7 @@ configure `NPM_TOKEN` or `NODE_AUTH_TOKEN` in Actions.
    native build/smoke matrix for that exact commit, then follow the binary
    staging steps below. Setup does not itself publish functional versions.
 
-As checked on 2026-09-26, all nine npm trusted publishers have the intended
+As checked on 2026-09-26, the npm trusted publishers have the intended
 workflow/environment and only `createStagedPackage`. The GitHub environment has
 the intended restrictions. The maintainer reports completing npm's separate 2FA
 setting; that setting was not independently exposed by the read-only checks used
@@ -61,7 +62,7 @@ References: [npm staged publishing](https://docs.npmjs.com/staged-publishing/),
 ## Two version streams
 
 `upstream.json` records the source commit, optional tag, and native package
-version. All seven platform packages and the meta-package use the same exact
+version. All five platform packages and the meta-package use the same exact
 version. A rebuild of the same upstream version uses `-build.N`; never overwrite
 a published version. The launcher is versioned separately in
 `packages/launcher/package.json` and published to npm. A launcher-only fix must
@@ -107,7 +108,7 @@ artifacts must match its exact SHA.
    gh run watch <build-run-id> --exit-status
    ```
 
-   Builds produce five native artifacts supplying seven platform packages.
+   Builds produce five native artifacts supplying five platform packages.
    Native builds, downloads, and packaging stay in CI.
 2. Preview, then dispatch staging with the successful build run ID:
 
@@ -131,7 +132,7 @@ artifacts must match its exact SHA.
 
    The manifest records the commit, build run, versions, tags, stage IDs, and
    tarball SHA-512/SHA-1 hashes. Metadata is saved even after partial staging.
-4. For each of the **seven platform packages first**, inspect and approve its
+4. For each of the **five platform packages first**, inspect and approve its
    explicitly selected stage ID:
 
    ```sh
@@ -145,7 +146,7 @@ artifacts must match its exact SHA.
    the recorded stage ID when available. It never calls `npm stage download`.
    Approval promotes the payload npm already holds.
 5. Repeat approval for `@deerdaily/bot-api-binaries` **last**. The task refuses
-   until all seven exact platform versions are public with matching integrity.
+   until all five exact platform versions are public with matching integrity.
    Registry propagation can lag; wait and retry a metadata check if necessary.
 6. Dispatch finalization and approve its GitHub environment job:
 
@@ -153,7 +154,7 @@ artifacts must match its exact SHA.
    npm run release -- finalize-binaries <staging-run-id>
    ```
 
-   CI restores the exact saved bundle, verifies all eight public npm
+   CI restores the exact saved bundle, verifies all six public npm
    integrities, and creates `binaries-v<version>` at the original commit. The
    GitHub Release includes raw servers, `SHA256SUMS`, and `LICENSES.tar.gz`. It
    stays a draft until asset uploads finish. A staging run never creates a final
@@ -225,7 +226,7 @@ on the new commit. Changed native inputs require a fresh build.
    ```
 
    Approve the GitHub environment job. CI runs `verify` and `versions`,
-   generates and archives the Node launcher, verifies that all eight pinned
+   generates and archives the Node launcher, verifies that all six pinned
    binary packages are public on npm, and stages npm through OIDC. TypeScript
    conversion never rebuilds the server.
 2. Review and approve the npm launcher:
@@ -246,8 +247,8 @@ needs no native build.
 ## Build environment and verification
 
 Linux uses native x64/arm64 runners and Alpine 3.22 with static OpenSSL, zlib,
-musl, and compiler runtimes. The same strategy serves glibc and musl host
-packages. macOS targets 15+ on native Intel/Apple Silicon macOS 15 runners, with
+musl, and compiler runtimes. Each Linux package omits `"libc"` so the same
+static binary serves both glibc and musl hosts. macOS targets 15+ on native Intel/Apple Silicon macOS 15 runners, with
 static OpenSSL (pinned source release, system CA paths) and Homebrew zlib,
 system libraries, and ad-hoc code signing. The build rejects linker warnings
 about dependencies built for a newer macOS than the deployment target.

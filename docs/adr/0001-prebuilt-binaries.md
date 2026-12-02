@@ -4,9 +4,9 @@ Status: implemented; first public registry release requires maintainer setup.
 
 ## Decision
 
-Ship unmodified `tdlib/telegram-bot-api` as seven native npm packages, a small
+Ship unmodified `tdlib/telegram-bot-api` as five native npm packages, a small
 npm resolver meta-package, and an independently versioned npm launcher generated
-from TypeScript source for Node.js. Package names encode OS/CPU/libc; versions
+from TypeScript source for Node.js. Package names encode OS and CPU; versions
 describe upstream releases. The meta-package lists exact optional dependencies,
 and the launcher pins one exact meta-package version in `package.json`.
 
@@ -29,11 +29,10 @@ no binary downloader, custom cache, or runtime checksum mechanism. Release
 SHA256SUMS are for separately downloaded artifacts, not a second launcher cache
 protocol.
 
-The resolver checks Node's runtime report first, so a glibc host with musl also
-installed still selects the package npm installed. If the runtime report is
-unavailable, it falls back to filesystem probes (`ldd`, musl/glibc loader
-files). If libc cannot be determined, any installed Linux variant is used: both
-carry the same static server. No shell probe is required.
+The resolver selects `@deerdaily/bot-api-<platform>-<arch>` directly from
+`process.platform` and `process.arch`. Because Linux packages ship fully static
+binaries and omit `"libc"`, no runtime libc detection or shell probe is
+required.
 
 ## Platform choices and deviations from the initial brief
 
@@ -41,10 +40,10 @@ carry the same static server. No shell probe is required.
   immutable version-declaration commit for 10.3, not a nonexistent `v10.3` tag
   and not moving `master`. Watch numeric tags when available, otherwise CMake
   version changes. Same-version rebuilds require `-build.N`.
-- **Linux:** fully static musl servers work on both glibc and musl hosts.
-  Preserve the two package names and correct host constraints, but build once
-  per CPU and ship the same static binary in both. Native arm64 runners avoid
-  cross-toolchain complexity.
+- **Linux:** fully static musl servers work on both glibc and musl hosts. Ship
+  one package per CPU (`linux-x64`, `linux-arm64`) with no `"libc"` constraint,
+  avoiding redundant `-musl` packages and runtime libc detection. Native arm64
+  runners avoid cross-toolchain complexity.
 - **macOS:** link OpenSSL/zlib statically; keep the system C/C++ frameworks.
   Target macOS 15+, matching the native CI runners and Homebrew bottles. The
   initial 13.0 deployment flag did not make the prebuilt dependency objects
@@ -63,8 +62,8 @@ carry the same static server. No shell probe is required.
   configuration and verify the resulting executable imports no VC runtime,
   OpenSSL, or zlib DLLs. The first CI artifact exposed this despite passing help
   on a runner with the redistributable installed.
-- **Alpine / musl:** both Alpine packages are tested through native Node under
-  `node:24-alpine`.
+- **Alpine / musl:** both Linux packages are installed and tested through native
+  Node under `node:24-alpine`.
 - **help output:** upstream uses its logging subsystem and may write help to
   stderr. Smoke tests inspect both streams and preserve them; they do not
   rewrite upstream output just to satisfy a stdout-only assertion.

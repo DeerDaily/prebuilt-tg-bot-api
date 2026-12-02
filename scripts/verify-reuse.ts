@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import process from "node:process";
 import { command, isMain } from "./command.ts";
-import { buildTargets } from "./targets.ts";
+import { targets } from "./targets.ts";
 
 export function nativeJob(workflow: string): string {
   assert.ok(
@@ -30,7 +30,7 @@ if (isMain(import.meta.url)) {
   );
   assert.equal(run.head_repository.full_name, repo);
   const jobs = await api(`actions/runs/${id}/jobs?per_page=100`);
-  for (const target of buildTargets) {
+  for (const target of targets) {
     const job = jobs.jobs.find((job: { name: string }) =>
       job.name.startsWith(`build (${target},`)
     );
@@ -70,6 +70,6 @@ if (isMain(import.meta.url)) {
     "Native job recipe changed; run a fresh build",
   );
   console.log(
-    `Reusing ${buildTargets.length} successful native jobs from ${id} (${run.head_sha}); source pin and native scripts match.`,
+    `Reusing ${targets.length} successful native jobs from ${id} (${run.head_sha}); source pin and native scripts match.`,
   );
 }

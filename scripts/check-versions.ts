@@ -19,10 +19,10 @@ export async function checkVersions(root = "."): Promise<void> {
     assert.equal(pkg.name, `@deerdaily/bot-api-${target}`);
     assert.equal(pkg.version, pin.version);
     assert.equal(meta.optionalDependencies[pkg.name], pin.version);
-    const [os, cpu, libc] = target.split("-");
+    const [os, cpu] = target.split("-");
     assert.deepEqual(pkg.os, [os]);
     assert.deepEqual(pkg.cpu, [cpu]);
-    assert.deepEqual(pkg.libc, os === "linux" ? [libc ?? "glibc"] : undefined);
+    assert.equal(pkg.libc, undefined);
   }
   const launcher = await read("packages/launcher/package.json");
   assert.equal(launcher.name, "@deerdaily/bot-api");

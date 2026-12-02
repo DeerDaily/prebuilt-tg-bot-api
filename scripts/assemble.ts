@@ -11,7 +11,7 @@ import { join, resolve } from "node:path";
 import process from "node:process";
 import { checkVersions } from "./check-versions.ts";
 import { command, isMain } from "./command.ts";
-import { binaryName, buildTarget, targets } from "./targets.ts";
+import { binaryName, targets } from "./targets.ts";
 
 export interface PackedPackage {
   name: string;
@@ -32,7 +32,7 @@ export async function assemble(): Promise<void> {
   }
   for (const target of targets) {
     const binary = binaryName(target);
-    const source = `artifacts/native-${buildTarget(target)}/${binary}`;
+    const source = `artifacts/native-${target}/${binary}`;
     const bytes = await readFile(source);
     if (bytes.length < 100_000) {
       throw new Error(`Not a native server binary: ${source}`);

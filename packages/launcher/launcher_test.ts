@@ -719,7 +719,7 @@ test("readiness maps all unspecified IPv6 spellings to loopback", () => {
 
 test("readiness caps a probe at the remaining deadline", async () => {
   let finish!: (code: number) => void;
-  let seenTimeout = 0;
+  const seenTimeouts: number[] = [];
   const exited = new Promise<number>((resolve) => finish = resolve);
   const server = createServer(
     { apiId: 1, apiHash: "test", readyTimeoutMs: 50 },
@@ -732,16 +732,17 @@ test("readiness caps a probe at the remaining deadline", async () => {
       },
     }),
     async (_host, _port, _signal, timeout) => {
-      seenTimeout = timeout;
+      seenTimeouts.push(timeout);
       await new Promise((resolve) => setTimeout(resolve, timeout + 1));
       return false;
     },
   );
   try {
     await assert.rejects(server.ready(), /within 50ms/);
+    assert.ok(seenTimeouts.length > 0, "expected at least one readiness probe");
     assert.ok(
-      seenTimeout > 0 && seenTimeout <= 50,
-      `expected a positive probe timeout of at most 50ms, got ${seenTimeout}ms`,
+      seenTimeouts.every((timeout) => timeout > 0 && timeout <= 50),
+      `expected every probe timeout to be positive and at most 50ms, got [${seenTimeouts.join(", ")}]`,
     );
   } finally {
     await server.stop();

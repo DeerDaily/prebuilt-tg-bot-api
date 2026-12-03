@@ -63,12 +63,17 @@ try {
     "Built npm launcher manifest must not be marked private",
   );
   const pin = JSON.parse(await readFile("upstream.json", "utf8"));
-  assert.equal(launcherManifest.dependencies, undefined);
+  assert.equal(
+    launcherManifest.dependencies,
+    undefined,
+    "Built npm launcher manifest must omit dependencies",
+  );
   assert.deepEqual(
     launcherManifest.optionalDependencies,
     Object.fromEntries(
       targets.map((target) => [`@deerdaily/bot-api-${target}`, pin.version]),
     ),
+    "Built npm launcher optionalDependencies must match the supported targets and upstream.json version",
   );
   const [launcherInfo] = JSON.parse(
     await command("npm", [

@@ -6,7 +6,6 @@ import { resolve } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
 
-const { startBotApiServer } = await import("../dist/npm-launcher/mod.js");
 const { createServer } = await import("../dist/npm-launcher/src/api.js");
 const { spawnServer } = await import("../dist/npm-launcher/src/process.js");
 const cli = resolve("dist/npm-launcher/cli.js");
@@ -78,11 +77,19 @@ test("Node CLI delivers terminal Ctrl+C to the server once", {
   }
 });
 
+test("Node public entrypoint exports only startBotApiServer", async () => {
+  const mod = await import("../dist/npm-launcher/mod.js");
+  assert.deepEqual(Object.keys(mod), ["startBotApiServer"]);
+  assert.throws(
+    () => mod.startBotApiServer({ apiId: 1, apiHash: "test", port: 0 }),
+    RangeError,
+  );
+});
+
 test(
   "Node API readiness and forced shutdown",
   { timeout: 10_000 },
   async () => {
-    assert.equal(typeof startBotApiServer, "function");
     const listener = createListener();
     listener.listen(0, "127.0.0.1");
     await once(listener, "listening");

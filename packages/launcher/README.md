@@ -1,6 +1,6 @@
 # @deerdaily/bot-api
 
-Run the official native Telegram Bot API server with Node 22+ or Deno 2+. The
+Run the official native Telegram Bot API server with Node 22+ or Deno 2.9+. The
 first public package release is pending; these commands become available after
 publication.
 

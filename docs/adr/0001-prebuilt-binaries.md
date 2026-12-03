@@ -6,7 +6,7 @@ Status: implemented; first public registry release requires maintainer trusted-p
 
 Ship unmodified `tdlib/telegram-bot-api` as four native npm platform packages
 and an independently versioned npm launcher (`@deerdaily/bot-api`) generated
-from zero-dependency TypeScript source targeting both Node.js 22+ and Deno 2+
+from zero-dependency TypeScript source targeting both Node.js 22+ and Deno 2.9+
 (via `npm:`, without JSR). Package names encode OS and CPU; binary versions
 describe upstream releases. The launcher directly lists the four exact platform
 packages in `optionalDependencies` and resolves the host binary in
@@ -67,8 +67,9 @@ runtime libc detection or shell probe is required.
   OpenSSL, or zlib DLLs.
 - **Alpine / musl & Deno:** both Linux packages are installed and tested through
   native Node under `node:24-alpine`, and all four targets are exercised under
-  Deno 2 via `npm:` with fresh `DENO_DIR`, `TELEGRAM_BOT_API_BINARY` unset, and
-  minimal `--no-prompt` permission flags.
+  Deno 2.9+ via `npm:` with fresh `DENO_DIR`, `TELEGRAM_BOT_API_BINARY` unset,
+  and minimal `--no-prompt` permission flags (older Deno 2.x releases such as
+  2.0.0 exit before a detached child finishes graceful shutdown).
 - **Help output:** upstream uses its logging subsystem and may write help to
   stderr. Smoke tests inspect both streams and preserve them; they do not
   rewrite upstream output just to satisfy a stdout-only assertion.

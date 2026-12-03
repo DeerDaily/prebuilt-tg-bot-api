@@ -17,7 +17,7 @@ With Node 22 or newer:
 npx @deerdaily/bot-api --api-id ... --api-hash ... --local
 ```
 
-With Deno 2 or newer (`--no-prompt` verified in CI; no `--allow-net` required for the CLI):
+With Deno 2.9 or newer (`--no-prompt` verified in CI; no `--allow-net` required for the CLI):
 
 ```sh
 deno run --allow-read --allow-env --allow-run npm:@deerdaily/bot-api --api-id ... --api-hash ... --local

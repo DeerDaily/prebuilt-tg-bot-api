@@ -59,13 +59,10 @@ export async function assemble(
       `${createHash("sha256").update(bytes).digest("hex")}  ${asset}`,
     );
   }
-  await writeFile("dist/release/SHA256SUMS", checksums.join("\n") + "\n");
+  await writeFile("dist/release/SHA256SUMS", `${checksums.join("\n")}\n`);
   await mkdir("dist/release/LICENSES", { recursive: true });
   for (const license of licenses) {
-    await copyFile(
-      `licenses/${license}`,
-      `dist/release/LICENSES/${license}`,
-    );
+    await copyFile(`licenses/${license}`, `dist/release/LICENSES/${license}`);
   }
   if (includeLauncher) {
     await command(process.execPath, ["scripts/build-npm.mjs"]);
@@ -79,13 +76,17 @@ export async function assemble(
     const manifest = JSON.parse(
       await readFile(join(directory, "package.json"), "utf8"),
     );
-    const output = await command("npm", [
-      "pack",
-      "--ignore-scripts",
-      "--json",
-      "--pack-destination",
-      resolve("dist/packages"),
-    ], { cwd: directory });
+    const output = await command(
+      "npm",
+      [
+        "pack",
+        "--ignore-scripts",
+        "--json",
+        "--pack-destination",
+        resolve("dist/packages"),
+      ],
+      { cwd: directory },
+    );
     const [info] = JSON.parse(output);
     packed.push({
       name: manifest.name,
@@ -95,6 +96,6 @@ export async function assemble(
       manifest,
     });
   }
-  await writeFile("dist/packages.json", JSON.stringify(packed, null, 2) + "\n");
+  await writeFile("dist/packages.json", `${JSON.stringify(packed, null, 2)}\n`);
 }
 if (isMain(import.meta.url)) await assemble();

@@ -52,7 +52,7 @@ export async function bump(
   };
   const read = async (path: string) => JSON.parse(await readText(path));
   const update = (path: string, value: unknown) =>
-    updates.set(path, JSON.stringify(value, null, 2) + "\n");
+    updates.set(path, `${JSON.stringify(value, null, 2)}\n`);
   const pin = await read("upstream.json");
   if (pin.ref === ref && pin.version === version && pin.tag === tag) return;
   validateVersionAdvance(pin.version, version);
@@ -97,7 +97,9 @@ export async function bump(
     const failures = [error];
     for (const path of touched.reverse()) {
       try {
-        await fs.writeFile(join(root, path), original.get(path)!, "utf8");
+        const contents = original.get(path);
+        assert.ok(contents !== undefined);
+        await fs.writeFile(join(root, path), contents, "utf8");
       } catch (rollback) {
         failures.push(rollback);
       }

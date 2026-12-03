@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 export const binaryVersionPattern =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-build\.(0|[1-9]\d*))?$/;
 
-export function versionParts(
-  version: string,
-): { base: bigint[]; build?: bigint } {
+export function versionParts(version: string): {
+  base: bigint[];
+  build?: bigint;
+} {
   const match = version.match(binaryVersionPattern);
   assert.ok(
     match,
@@ -19,7 +20,8 @@ export function versionParts(
 
 /** Rebuild counters advance independently of SemVer prerelease precedence. */
 export function validateVersionAdvance(previous: string, next: string): void {
-  const old = versionParts(previous), current = versionParts(next);
+  const old = versionParts(previous),
+    current = versionParts(next);
   for (let i = 0; i < 3; i++) {
     if (current.base[i] > old.base[i]) return;
     assert.ok(

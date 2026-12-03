@@ -7,10 +7,7 @@ const require = createRequire(import.meta.url);
 
 /** Return the npm platform suffix, rejecting unsupported combinations. */
 export function targetFor(platform: string, arch: string): string {
-  if (
-    platform === "linux" &&
-    (arch === "x64" || arch === "arm64")
-  ) {
+  if (platform === "linux" && (arch === "x64" || arch === "arm64")) {
     return `${platform}-${arch}`;
   }
   if (platform === "darwin" && arch === "arm64") return "darwin-arm64";
@@ -23,9 +20,8 @@ export function targetFor(platform: string, arch: string): string {
 /** Resolve the installed optional package. Never downloads or runs install scripts. */
 export function resolveBinaryPath(): string {
   const name = `@deerdaily/bot-api-${targetFor(process.platform, process.arch)}`;
-  const executable = process.platform === "win32"
-    ? "telegram-bot-api.exe"
-    : "telegram-bot-api";
+  const executable =
+    process.platform === "win32" ? "telegram-bot-api.exe" : "telegram-bot-api";
   try {
     const binary = join(
       dirname(require.resolve(`${name}/package.json`)),

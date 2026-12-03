@@ -45,5 +45,5 @@ for (const file of ["README.md", "LICENSE"]) {
 const { private: _private, ...publishManifest } = manifest;
 await writeFile(
   "dist/npm-launcher/package.json",
-  JSON.stringify(publishManifest, null, 2) + "\n",
+  `${JSON.stringify(publishManifest, null, 2)}\n`,
 );

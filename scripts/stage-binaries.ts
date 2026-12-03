@@ -124,8 +124,9 @@ async function createOrUpdateDraftRelease(
       repository,
     ]);
   }
-  return release?.html_url ??
-    `https://github.com/${repository}/releases/tag/${tag}`;
+  return (
+    release?.html_url ?? `https://github.com/${repository}/releases/tag/${tag}`
+  );
 }
 
 async function main(): Promise<void> {
@@ -137,11 +138,9 @@ async function main(): Promise<void> {
 
   await assemble({ includeLauncher: false });
   const licenseFiles: Record<string, Uint8Array> = {};
-  for (
-    const entry of await readdir("dist/release/LICENSES", {
-      withFileTypes: true,
-    })
-  ) {
+  for (const entry of await readdir("dist/release/LICENSES", {
+    withFileTypes: true,
+  })) {
     assert.ok(
       entry.isFile(),
       `Unexpected directory in dist/release/LICENSES: ${entry.name}`,
@@ -157,10 +156,11 @@ async function main(): Promise<void> {
   await rm("dist/release/LICENSES", { recursive: true, force: true });
 
   const assets: Record<string, string> = {};
-  for (
-    const entry of await readdir("dist/release", { withFileTypes: true })
-  ) {
-    assert.ok(entry.isFile(), `Unexpected directory in dist/release: ${entry.name}`);
+  for (const entry of await readdir("dist/release", { withFileTypes: true })) {
+    assert.ok(
+      entry.isFile(),
+      `Unexpected directory in dist/release: ${entry.name}`,
+    );
     const bytes = await readFile(`dist/release/${entry.name}`);
     assets[entry.name] = createHash("sha256").update(bytes).digest("hex");
   }

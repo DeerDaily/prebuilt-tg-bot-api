@@ -58,8 +58,9 @@ async function main(): Promise<void> {
   };
   assert.equal(manifest.name, "@deerdaily/bot-api");
   const binaryVersions = new Set(
-    targets.map((target) =>
-      manifest.optionalDependencies?.[`@deerdaily/bot-api-${target}`]
+    targets.map(
+      (target) =>
+        manifest.optionalDependencies?.[`@deerdaily/bot-api-${target}`],
     ),
   );
   assert.equal(
@@ -120,12 +121,19 @@ async function main(): Promise<void> {
 
   const binaries = await checkPinnedBinariesLive(binaryVersion);
   if (!binaries.allLive) {
-    const missingList = binaries.missing.map((item) => `\`${item}\``).join(", ");
-    await writeSummary(commit, dryRun, [], [
-      `Waiting for pinned binary packages (${binaryVersion}) to be live on npm before staging \`${launcherPkg.name}@${launcherPkg.version}\`.`,
-      `Missing from npm: ${missingList}.`,
-      "Approve the staged binary packages with npm 2FA, wait for npm propagation, then re-run `publish-launcher.yml`.",
-    ]);
+    const missingList = binaries.missing
+      .map((item) => `\`${item}\``)
+      .join(", ");
+    await writeSummary(
+      commit,
+      dryRun,
+      [],
+      [
+        `Waiting for pinned binary packages (${binaryVersion}) to be live on npm before staging \`${launcherPkg.name}@${launcherPkg.version}\`.`,
+        `Missing from npm: ${missingList}.`,
+        "Approve the staged binary packages with npm 2FA, wait for npm propagation, then re-run `publish-launcher.yml`.",
+      ],
+    );
     console.log(
       `Pinned binary packages not yet live (${binaries.missing.join(", ")}); approve binaries first and re-run.`,
     );
@@ -165,7 +173,9 @@ async function main(): Promise<void> {
     await writeSummary(commit, dryRun, result.outcomes, [
       "Dry run: skipped npm staging.",
     ]);
-    console.log("Dry run complete: verified launcher tarball and live binary pins.");
+    console.log(
+      "Dry run complete: verified launcher tarball and live binary pins.",
+    );
     return;
   }
 

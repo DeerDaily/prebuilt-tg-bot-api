@@ -37,8 +37,8 @@ function runDeno(
     let stderr = "";
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => stdout += chunk);
-    child.stderr.on("data", (chunk: string) => stderr += chunk);
+    child.stdout.on("data", (chunk: string) => (stdout += chunk));
+    child.stderr.on("data", (chunk: string) => (stderr += chunk));
     child.once("error", reject);
     child.once("close", (code, signal) => {
       resolvePromise({ code: code ?? (signal ? 1 : 0), stdout, stderr });
@@ -71,7 +71,7 @@ async function unusedPort(): Promise<number> {
   }
   const { port } = address;
   await new Promise<void>((resolve, reject) =>
-    listener.close((error) => error ? reject(error) : resolve())
+    listener.close((error) => (error ? reject(error) : resolve())),
   );
   return port;
 }
@@ -79,7 +79,8 @@ async function unusedPort(): Promise<number> {
 if (process.env.CI !== "true") {
   throw new Error("Native smoke tests are CI-only");
 }
-const target = process.env.BOT_API_TEST_TARGET!;
+const target = process.env.BOT_API_TEST_TARGET;
+assert.ok(target, "BOT_API_TEST_TARGET must be set");
 const pin = JSON.parse(await readFile("upstream.json", "utf8")) as {
   version: string;
 };
@@ -93,10 +94,8 @@ const packages = JSON.parse(
 const root = await mkdtemp(join(tmpdir(), "bot-api-deno-smoke-"));
 try {
   const downloaded = new Set<string>();
-  const registry = await testRegistry(
-    packages,
-    "dist/packages",
-    (name) => downloaded.add(name),
+  const registry = await testRegistry(packages, "dist/packages", (name) =>
+    downloaded.add(name),
   );
   try {
     const consumer = join(root, "consumer");
@@ -151,9 +150,11 @@ try {
         "try {",
         "  await server.ready();",
         "  if (!server.pid || server.pid <= 0) {",
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: Interpolation belongs to the generated script.
         "    throw new Error(`Expected positive pid, got ${server.pid}`);",
         "  }",
-        '  console.log(`deno-smoke-ready ${server.pid}`);',
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: Interpolation belongs to the generated script.
+        "  console.log(`deno-smoke-ready ${server.pid}`);",
         "} finally {",
         "  await server.stop();",
         "}",
@@ -210,6 +211,6 @@ try {
   }
 } finally {
   await rm(root, { recursive: true, force: true }).catch((error) =>
-    console.warn(`Could not remove ${root}: ${error}`)
+    console.warn(`Could not remove ${root}: ${error}`),
   );
 }

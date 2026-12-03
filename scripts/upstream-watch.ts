@@ -13,15 +13,14 @@ const tags = JSON.parse(
     "--slurp",
     `repos/${pin.repository}/tags?per_page=100`,
   ]),
-).flat() as Array<
-  { name: string; commit: { sha: string } }
->;
+).flat() as Array<{ name: string; commit: { sha: string } }>;
 const releases = tags.filter((tag) => /^v?\d+\.\d+(?:\.\d+)?$/.test(tag.name));
 function parts(version: string): number[] {
   return version.replace(/^v/, "").split(".").map(Number);
 }
 function compare(a: string, b: string): number {
-  const left = parts(a), right = parts(b);
+  const left = parts(a),
+    right = parts(b);
   for (let i = 0; i < 3; i++) {
     if ((left[i] ?? 0) !== (right[i] ?? 0)) {
       return (left[i] ?? 0) - (right[i] ?? 0);

@@ -32,9 +32,10 @@ test("Node CLI preserves argv, stdout, stderr, environment and exit code", {
     "--",
     ...args,
   ]);
-  let stdout = "", stderr = "";
-  child.stdout.on("data", (chunk) => stdout += chunk);
-  child.stderr.on("data", (chunk) => stderr += chunk);
+  let stdout = "",
+    stderr = "";
+  child.stdout.on("data", (chunk) => (stdout += chunk));
+  child.stderr.on("data", (chunk) => (stderr += chunk));
   const [code] = await once(child, "close");
   assert.equal(code, 29);
   assert.deepEqual(JSON.parse(stdout), { args, env: "inherited" });
@@ -46,13 +47,16 @@ test("Node CLI delivers terminal Ctrl+C to the server once", {
   timeout: 10_000,
 }, async () => {
   // A terminal signals its whole foreground process group; model that group.
-  const child = launch([
-    "-e",
-    'let signals=0;process.on("SIGINT",()=>{signals++;if(signals===1)setTimeout(()=>{console.log("signals "+signals);process.exit(signals===1?0:99)},100)});console.log(process.pid);setInterval(()=>{},1000)',
-  ], { detached: true });
+  const child = launch(
+    [
+      "-e",
+      'let signals=0;process.on("SIGINT",()=>{signals++;if(signals===1)setTimeout(()=>{console.log("signals "+signals);process.exit(signals===1?0:99)},100)});console.log(process.pid);setInterval(()=>{},1000)',
+    ],
+    { detached: true },
+  );
   let server;
   let output = "";
-  child.stdout.on("data", (chunk) => output += chunk);
+  child.stdout.on("data", (chunk) => (output += chunk));
   try {
     server = Number(String((await once(child.stdout, "data"))[0]).trim());
     const group = execFileSync("ps", ["-o", "pgid=", "-p", String(server)]);
@@ -72,7 +76,9 @@ test("Node CLI delivers terminal Ctrl+C to the server once", {
     for (const pid of [-child.pid, server]) {
       try {
         if (pid) process.kill(pid, "SIGKILL");
-      } catch { /* Already exited. */ }
+      } catch {
+        /* Already exited. */
+      }
     }
   }
 });
@@ -86,37 +92,35 @@ test("Node public entrypoint exports only startBotApiServer", async () => {
   );
 });
 
-test(
-  "Node API readiness and forced shutdown",
-  { timeout: 10_000 },
-  async () => {
-    const listener = createListener();
-    listener.listen(0, "127.0.0.1");
-    await once(listener, "listening");
-    const port = listener.address().port;
-    await new Promise((resolve) => listener.close(resolve));
-    const previous = process.env.TELEGRAM_BOT_API_BINARY;
-    process.env.TELEGRAM_BOT_API_BINARY = process.execPath;
-    let server;
-    try {
-      server = createServer(
-        { apiId: 123, apiHash: "test", port, stopTimeoutMs: 50 },
-        () =>
-          spawnServer([
-            "-e",
-            `require("node:http").createServer((req,res)=>{res.writeHead(404,{"content-type":"application/json"});res.end('{"ok":false,"error_code":404,"description":"Not Found"}')}).listen(${port},"127.0.0.1");process.on("SIGTERM",()=>{});`,
-          ]),
-      );
-    } finally {
-      if (previous === undefined) delete process.env.TELEGRAM_BOT_API_BINARY;
-      else process.env.TELEGRAM_BOT_API_BINARY = previous;
-    }
-    try {
-      await server.ready();
-      assert.ok(server.pid > 0);
-    } finally {
-      await server.stop();
-    }
+test("Node API readiness and forced shutdown", {
+  timeout: 10_000,
+}, async () => {
+  const listener = createListener();
+  listener.listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  const port = listener.address().port;
+  await new Promise((resolve) => listener.close(resolve));
+  const previous = process.env.TELEGRAM_BOT_API_BINARY;
+  process.env.TELEGRAM_BOT_API_BINARY = process.execPath;
+  let server;
+  try {
+    server = createServer(
+      { apiId: 123, apiHash: "test", port, stopTimeoutMs: 50 },
+      () =>
+        spawnServer([
+          "-e",
+          `require("node:http").createServer((req,res)=>{res.writeHead(404,{"content-type":"application/json"});res.end('{"ok":false,"error_code":404,"description":"Not Found"}')}).listen(${port},"127.0.0.1");process.on("SIGTERM",()=>{});`,
+        ]),
+    );
+  } finally {
+    if (previous === undefined) delete process.env.TELEGRAM_BOT_API_BINARY;
+    else process.env.TELEGRAM_BOT_API_BINARY = previous;
+  }
+  try {
+    await server.ready();
+    assert.ok(server.pid > 0);
+  } finally {
     await server.stop();
-  },
-);
+  }
+  await server.stop();
+});

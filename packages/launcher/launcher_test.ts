@@ -7,7 +7,11 @@ import {
   type Server as HttpServer,
   type ServerResponse,
 } from "node:http";
-import { createServer as createNetServer, type Server as NetServer, type Socket } from "node:net";
+import {
+  createServer as createNetServer,
+  type Server as NetServer,
+  type Socket,
+} from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -42,7 +46,7 @@ async function unusedPort(): Promise<number> {
   }
   const { port } = address;
   await new Promise<void>((resolve, reject) =>
-    listener.close((error) => error ? reject(error) : resolve())
+    listener.close((error) => (error ? reject(error) : resolve())),
   );
   return port;
 }
@@ -50,14 +54,17 @@ async function unusedPort(): Promise<number> {
 async function mockServer(args: string[] = [], readyTimeoutMs = 2000) {
   const port = await unusedPort();
   return withRuntime(() =>
-    createServer({
-      apiId: 123,
-      apiHash: "test",
-      port,
-      args,
-      readyTimeoutMs,
-      stopTimeoutMs: 100,
-    }, (flags) => spawnServer([fixture, ...flags]))
+    createServer(
+      {
+        apiId: 123,
+        apiHash: "test",
+        port,
+        args,
+        readyTimeoutMs,
+        stopTimeoutMs: 100,
+      },
+      (flags) => spawnServer([fixture, ...flags]),
+    ),
   );
 }
 
@@ -102,7 +109,7 @@ function lineReader(stream: Readable) {
   let streamError: unknown;
   const waiters: Array<() => void> = [];
   const wake = () => {
-    while (waiters.length) waiters.shift()!();
+    while (waiters.length) waiters.shift()?.();
   };
   stream.setEncoding("utf8");
   stream.on("data", (chunk: string) => {
@@ -157,7 +164,9 @@ function killQuietly(
   if (pid === undefined) return;
   try {
     process.kill(pid, signal);
-  } catch { /* Already exited. */ }
+  } catch {
+    /* Already exited. */
+  }
 }
 
 function processGroup(pid: number): Promise<number> {
@@ -178,14 +187,12 @@ test("all four supported targets", () => {
 });
 
 test("unsupported targets name the failing platform", () => {
-  for (
-    const [os, arch] of [
-      ["darwin", "x64"],
-      ["win32", "arm64"],
-      ["linux", "ia32"],
-      ["freebsd", "x64"],
-    ]
-  ) {
+  for (const [os, arch] of [
+    ["darwin", "x64"],
+    ["win32", "arm64"],
+    ["linux", "ia32"],
+    ["freebsd", "x64"],
+  ]) {
     assert.throws(() => targetFor(os, arch), new RegExp(`${os}-${arch}`));
   }
 });
@@ -200,9 +207,8 @@ try {
 test("resolves the installed platform binary and rejects missing ones", {
   skip: !hostTarget,
 }, async () => {
-  const executable = process.platform === "win32"
-    ? "telegram-bot-api.exe"
-    : "telegram-bot-api";
+  const executable =
+    process.platform === "win32" ? "telegram-bot-api.exe" : "telegram-bot-api";
   const rootDir = fs.realpathSync(
     fs.mkdtempSync(join(tmpdir(), "bot-api-binary-")),
   );
@@ -229,9 +235,9 @@ test("resolves the installed platform binary and rejects missing ones", {
       new URL("./src/binary.ts", import.meta.url),
       join(rootDir, "binary.ts"),
     );
-    const resolver = await import(
+    const resolver = (await import(
       pathToFileURL(join(rootDir, "binary.ts")).href
-    ) as { resolveBinaryPath(): string };
+    )) as { resolveBinaryPath(): string };
 
     assert.throws(
       () => resolver.resolveBinaryPath(),
@@ -283,16 +289,10 @@ test("CLI preserves arguments, environment, and exit status", async () => {
     "日本語",
   ];
   const script =
-    'console.log(JSON.stringify({args:process.argv.slice(1),env:process.env.BOT_API_TEST_VALUE})); process.exit(37)';
+    "console.log(JSON.stringify({args:process.argv.slice(1),env:process.env.BOT_API_TEST_VALUE})); process.exit(37)";
   const child = spawn(
     process.execPath,
-    [
-      "packages/launcher/cli.ts",
-      "-e",
-      script,
-      "--",
-      ...args,
-    ],
+    ["packages/launcher/cli.ts", "-e", script, "--", ...args],
     {
       cwd: root,
       env: {
@@ -307,8 +307,8 @@ test("CLI preserves arguments, environment, and exit status", async () => {
   let stderr = "";
   child.stdout.setEncoding("utf8");
   child.stderr.setEncoding("utf8");
-  child.stdout.on("data", (chunk: string) => stdout += chunk);
-  child.stderr.on("data", (chunk: string) => stderr += chunk);
+  child.stdout.on("data", (chunk: string) => (stdout += chunk));
+  child.stderr.on("data", (chunk: string) => (stderr += chunk));
   const [code] = await once(child, "close");
   assert.equal(code, 37, stderr);
   assert.deepEqual(JSON.parse(stdout), {
@@ -348,7 +348,7 @@ test("readiness timeout leaves stop available", async () => {
 
 async function closeHttpServer(server: HttpServer): Promise<void> {
   const closed = new Promise<void>((resolve, reject) =>
-    server.close((error) => error ? reject(error) : resolve())
+    server.close((error) => (error ? reject(error) : resolve())),
   );
   server.closeAllConnections();
   await closed;
@@ -360,7 +360,7 @@ async function closeNetServer(
 ): Promise<void> {
   for (const socket of sockets) socket.destroy();
   await new Promise<void>((resolve, reject) =>
-    server.close((error) => error ? reject(error) : resolve())
+    server.close((error) => (error ? reject(error) : resolve())),
   );
 }
 
@@ -372,7 +372,11 @@ test("ready probes Fetch-blocked ports using node:http", async (t) => {
     const server = createHttpServer((_req, res) => {
       res.writeHead(404, { "content-type": "application/json" });
       res.end(
-        JSON.stringify({ ok: false, error_code: 404, description: "Not Found" }),
+        JSON.stringify({
+          ok: false,
+          error_code: 404,
+          description: "Not Found",
+        }),
       );
     });
     try {
@@ -395,7 +399,7 @@ test("ready probes Fetch-blocked ports using node:http", async (t) => {
     return;
   }
   let finish!: (code: number) => void;
-  const exited = new Promise<number>((resolve) => finish = resolve);
+  const exited = new Promise<number>((resolve) => (finish = resolve));
   const server = createServer(
     { apiId: 1, apiHash: "test", port: boundPort, readyTimeoutMs: 1000 },
     () => ({
@@ -416,22 +420,20 @@ test("ready probes Fetch-blocked ports using node:http", async (t) => {
 });
 
 test("ready rejects an unrelated HTTP server on the port", async () => {
-  for (
-    const responder of [
-      (res: ServerResponse) => {
-        res.writeHead(200, { "content-type": "text/plain" });
-        res.end("ok");
-      },
-      (res: ServerResponse) => {
-        res.writeHead(404, { "content-type": "application/json" });
-        res.end(JSON.stringify({ ok: false, error_code: 500 }));
-      },
-      (res: ServerResponse) => {
-        res.writeHead(404, { "content-type": "text/plain" });
-        res.end("Not Found");
-      },
-    ]
-  ) {
+  for (const responder of [
+    (res: ServerResponse) => {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end("ok");
+    },
+    (res: ServerResponse) => {
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error_code: 500 }));
+    },
+    (res: ServerResponse) => {
+      res.writeHead(404, { "content-type": "text/plain" });
+      res.end("Not Found");
+    },
+  ]) {
     const httpServer = createHttpServer((_req, res) => responder(res));
     httpServer.listen(0, "127.0.0.1");
     await once(httpServer, "listening");
@@ -440,7 +442,7 @@ test("ready rejects an unrelated HTTP server on the port", async () => {
       throw new Error("Expected TCP address");
     }
     let finish!: (code: number) => void;
-    const exited = new Promise<number>((resolve) => finish = resolve);
+    const exited = new Promise<number>((resolve) => (finish = resolve));
     const server = createServer(
       { apiId: 1, apiHash: "test", port: address.port, readyTimeoutMs: 150 },
       () => ({
@@ -474,7 +476,7 @@ test("ready rejects a TCP listener that accepts without replying", async () => {
     throw new Error("Expected TCP address");
   }
   let finish!: (code: number) => void;
-  const exited = new Promise<number>((resolve) => finish = resolve);
+  const exited = new Promise<number>((resolve) => (finish = resolve));
   const server = createServer(
     { apiId: 1, apiHash: "test", port: address.port, readyTimeoutMs: 150 },
     () => ({
@@ -497,7 +499,7 @@ test("ready rejects a TCP listener that accepts without replying", async () => {
 test("ready fails fast when child exits during an in-flight probe", async () => {
   const sockets = new Set<Socket>();
   let finish!: (code: number) => void;
-  const exited = new Promise<number>((resolve) => finish = resolve);
+  const exited = new Promise<number>((resolve) => (finish = resolve));
   const tcpServer = createNetServer((socket) => {
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
@@ -541,19 +543,18 @@ test("stopping aborts a pending readiness wait", async () => {
   await ready;
 });
 
-test(
-  "stop escalates when SIGTERM is ignored",
-  { skip: process.platform === "win32", timeout: 5_000 },
-  async (t) => {
-    const server = await mockServer(["--ignore-term"]);
-    t.after(() => killQuietly(server.pid));
-    try {
-      await server.ready();
-    } finally {
-      await server.stop();
-    }
-  },
-);
+test("stop escalates when SIGTERM is ignored", {
+  skip: process.platform === "win32",
+  timeout: 5_000,
+}, async (t) => {
+  const server = await mockServer(["--ignore-term"]);
+  t.after(() => killQuietly(server.pid));
+  try {
+    await server.ready();
+  } finally {
+    await server.stop();
+  }
+});
 
 test("spawn errors reject instead of hanging", async () => {
   const previous = process.env.TELEGRAM_BOT_API_BINARY;
@@ -570,92 +571,78 @@ test("spawn errors reject instead of hanging", async () => {
 });
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  test(
-    `CLI forwards ${signal} and preserves child exit`,
-    { skip: process.platform === "win32" },
-    async () => {
-      const script =
-        `process.on("${signal}", () => process.exit(42)); console.log("ready"); setTimeout(() => process.exit(77), 3000);`;
-      const child = spawn(
-        process.execPath,
-        [
-          "packages/launcher/cli.ts",
-          "-e",
-          script,
-        ],
-        {
-          cwd: root,
-          env: { ...process.env, TELEGRAM_BOT_API_BINARY: process.execPath },
-          stdio: ["ignore", "pipe", "inherit"],
-        },
-      );
-      const status = childStatus(child);
-      const output = lineReader(child.stdout);
-      try {
-        assert.equal(await output.next(), "ready");
-        child.kill(signal);
-        assert.equal((await statusWithin(status)).code, 42);
-      } finally {
-        output.cancel();
-        killQuietly(child.pid);
-        await status;
-      }
-    },
-  );
-}
-
-test(
-  "terminal Ctrl+C reaches the server exactly once",
-  { skip: process.platform === "win32" },
-  async () => {
-    // A terminal signals its whole foreground process group; model that group.
-    const launcher = spawn(
+  test(`CLI forwards ${signal} and preserves child exit`, {
+    skip: process.platform === "win32",
+  }, async () => {
+    const script = `process.on("${signal}", () => process.exit(42)); console.log("ready"); setTimeout(() => process.exit(77), 3000);`;
+    const child = spawn(
       process.execPath,
-      [
-        "packages/launcher/cli.ts",
-        fileURLToPath(
-          new URL("./fixtures/upstream_signals.ts", import.meta.url),
-        ),
-      ],
+      ["packages/launcher/cli.ts", "-e", script],
       {
         cwd: root,
         env: { ...process.env, TELEGRAM_BOT_API_BINARY: process.execPath },
         stdio: ["ignore", "pipe", "inherit"],
-        detached: true,
       },
     );
-    const status = childStatus(launcher);
-    const output = lineReader(launcher.stdout);
-    let server: number | undefined;
+    const status = childStatus(child);
+    const output = lineReader(child.stdout);
     try {
-      server = Number((await output.next()).replace("ready ", ""));
-      // Sharing the group would deliver Ctrl+C twice. Whether upstream then
-      // sees two quit signals is a race, so assert the cause directly.
-      assert.notEqual(await processGroup(server), launcher.pid);
-      process.kill(-launcher.pid!, "SIGINT");
-      assert.equal(await output.next(), "graceful SIGINT");
-      assert.equal((await statusWithin(status)).code, 0);
+      assert.equal(await output.next(), "ready");
+      child.kill(signal);
+      assert.equal((await statusWithin(status)).code, 42);
     } finally {
-      if (!server) {
-        killQuietly(launcher.pid, "SIGTERM");
-        await statusWithin(status, 500).catch(() => {});
-      }
-      if (launcher.pid !== undefined) killQuietly(-launcher.pid);
-      killQuietly(server);
       output.cancel();
+      killQuietly(child.pid);
       await status;
     }
-  },
-);
+  });
+}
+
+test("terminal Ctrl+C reaches the server exactly once", {
+  skip: process.platform === "win32",
+}, async () => {
+  // A terminal signals its whole foreground process group; model that group.
+  const launcher = spawn(
+    process.execPath,
+    [
+      "packages/launcher/cli.ts",
+      fileURLToPath(new URL("./fixtures/upstream_signals.ts", import.meta.url)),
+    ],
+    {
+      cwd: root,
+      env: { ...process.env, TELEGRAM_BOT_API_BINARY: process.execPath },
+      stdio: ["ignore", "pipe", "inherit"],
+      detached: true,
+    },
+  );
+  const status = childStatus(launcher);
+  const output = lineReader(launcher.stdout);
+  let server: number | undefined;
+  try {
+    server = Number((await output.next()).replace("ready ", ""));
+    // Sharing the group would deliver Ctrl+C twice. Whether upstream then
+    // sees two quit signals is a race, so assert the cause directly.
+    assert.notEqual(await processGroup(server), launcher.pid);
+    assert.ok(launcher.pid);
+    process.kill(-launcher.pid, "SIGINT");
+    assert.equal(await output.next(), "graceful SIGINT");
+    assert.equal((await statusWithin(status)).code, 0);
+  } finally {
+    if (!server) {
+      killQuietly(launcher.pid, "SIGTERM");
+      await statusWithin(status, 500).catch(() => {});
+    }
+    if (launcher.pid !== undefined) killQuietly(-launcher.pid);
+    killQuietly(server);
+    output.cancel();
+    await status;
+  }
+});
 
 function host(port: number, mode: "run" | "exit" | "stop-exit") {
   return spawn(
     process.execPath,
-    [
-      "packages/launcher/fixtures/host.ts",
-      String(port),
-      mode,
-    ],
+    ["packages/launcher/fixtures/host.ts", String(port), mode],
     {
       cwd: root,
       env: { ...process.env, TELEGRAM_BOT_API_BINARY: process.execPath },
@@ -664,55 +651,56 @@ function host(port: number, mode: "run" | "exit" | "stop-exit") {
   );
 }
 
-test(
-  "API leaves the host application's signal handling alone",
-  { skip: process.platform === "win32" },
-  async () => {
-    const app = host(await unusedPort(), "run");
-    const status = childStatus(app);
-    const output = lineReader(app.stdout);
-    let server: number | undefined;
-    try {
-      server = JSON.parse(await output.next()).pid;
-      app.kill("SIGTERM");
-      assert.equal((await statusWithin(status)).signal, "SIGTERM");
-    } finally {
-      killQuietly(app.pid);
-      killQuietly(server);
-      output.cancel();
-      await status;
-    }
-  },
-);
+test("API leaves the host application's signal handling alone", {
+  skip: process.platform === "win32",
+}, async () => {
+  const app = host(await unusedPort(), "run");
+  const status = childStatus(app);
+  const output = lineReader(app.stdout);
+  let server: number | undefined;
+  try {
+    server = JSON.parse(await output.next()).pid;
+    app.kill("SIGTERM");
+    assert.equal((await statusWithin(status)).signal, "SIGTERM");
+  } finally {
+    killQuietly(app.pid);
+    killQuietly(server);
+    output.cancel();
+    await status;
+  }
+});
 
-test(
-  "host exit asks the server to shut down gracefully",
-  { skip: process.platform === "win32" },
-  async () => {
-    const app = host(await unusedPort(), "exit");
-    const status = childStatus(app);
-    const output = lineReader(app.stdout);
-    let server: number | undefined;
-    try {
-      server = JSON.parse(await output.next()).pid;
-      assert.equal((await statusWithin(status)).code, 0);
-      // The orphaned server still writes to the inherited pipe.
-      assert.equal(await output.next(), "SIGTERM received");
-    } finally {
-      killQuietly(app.pid);
-      killQuietly(server);
-      output.cancel();
-      await status;
-    }
-  },
-);
+test("host exit asks the server to shut down gracefully", {
+  skip: process.platform === "win32",
+}, async () => {
+  const app = host(await unusedPort(), "exit");
+  const status = childStatus(app);
+  const output = lineReader(app.stdout);
+  let server: number | undefined;
+  try {
+    server = JSON.parse(await output.next()).pid;
+    assert.equal((await statusWithin(status)).code, 0);
+    // The orphaned server still writes to the inherited pipe.
+    assert.equal(await output.next(), "SIGTERM received");
+  } finally {
+    killQuietly(app.pid);
+    killQuietly(server);
+    output.cancel();
+    await status;
+  }
+});
 
 test("readiness maps all unspecified IPv6 spellings to loopback", () => {
   assert.equal(readinessHost(), "127.0.0.1");
   assert.equal(readinessHost("0.0.0.0"), "127.0.0.1");
-  for (
-    const host of ["::", "::0", "0:0:0:0:0:0:0:0", "0000::0000", "::0.0.0.0"]
-  ) assert.equal(readinessHost(host), "::1");
+  for (const host of [
+    "::",
+    "::0",
+    "0:0:0:0:0:0:0:0",
+    "0000::0000",
+    "::0.0.0.0",
+  ])
+    assert.equal(readinessHost(host), "::1");
   for (const host of ["127.0.0.2", "::1", "2001:db8::1", "localhost"]) {
     assert.equal(readinessHost(host), host);
   }
@@ -721,7 +709,7 @@ test("readiness maps all unspecified IPv6 spellings to loopback", () => {
 test("readiness caps a probe at the remaining deadline", async () => {
   let finish!: (code: number) => void;
   const seenTimeouts: number[] = [];
-  const exited = new Promise<number>((resolve) => finish = resolve);
+  const exited = new Promise<number>((resolve) => (finish = resolve));
   const server = createServer(
     { apiId: 1, apiHash: "test", readyTimeoutMs: 50 },
     () => ({
@@ -765,24 +753,22 @@ test("oversized timeouts are rejected before spawning", () => {
   }
 });
 
-test(
-  "host exit during stop does not send a second quit signal",
-  { skip: process.platform === "win32" },
-  async () => {
-    const app = host(await unusedPort(), "stop-exit");
-    const status = childStatus(app);
-    const output = lineReader(app.stdout);
-    let server: number | undefined;
-    try {
-      server = JSON.parse(await output.next()).pid;
-      assert.equal((await statusWithin(status)).code, 0);
-      assert.equal(await output.next(), "SIGTERM received");
-      assert.equal(await output.next(), "shutdown complete");
-    } finally {
-      killQuietly(app.pid);
-      killQuietly(server);
-      output.cancel();
-      await status;
-    }
-  },
-);
+test("host exit during stop does not send a second quit signal", {
+  skip: process.platform === "win32",
+}, async () => {
+  const app = host(await unusedPort(), "stop-exit");
+  const status = childStatus(app);
+  const output = lineReader(app.stdout);
+  let server: number | undefined;
+  try {
+    server = JSON.parse(await output.next()).pid;
+    assert.equal((await statusWithin(status)).code, 0);
+    assert.equal(await output.next(), "SIGTERM received");
+    assert.equal(await output.next(), "shutdown complete");
+  } finally {
+    killQuietly(app.pid);
+    killQuietly(server);
+    output.cancel();
+    await status;
+  }
+});

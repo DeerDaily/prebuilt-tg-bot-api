@@ -59,8 +59,8 @@ function runDeno(
     let stderr = "";
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => stdout += chunk);
-    child.stderr.on("data", (chunk: string) => stderr += chunk);
+    child.stdout.on("data", (chunk: string) => (stdout += chunk));
+    child.stderr.on("data", (chunk: string) => (stderr += chunk));
     child.once("error", reject);
     child.once("close", (code, signal) => {
       resolvePromise({ code: code ?? (signal ? 1 : 0), stdout, stderr });
@@ -78,7 +78,7 @@ async function unusedPort(): Promise<number> {
   }
   const { port } = address;
   await new Promise<void>((resolvePromise, reject) =>
-    listener.close((error) => error ? reject(error) : resolvePromise())
+    listener.close((error) => (error ? reject(error) : resolvePromise())),
   );
   return port;
 }
@@ -89,7 +89,7 @@ function lineReader(stream: Readable) {
   let streamError: unknown;
   const waiters: Array<() => void> = [];
   const wake = () => {
-    while (waiters.length) waiters.shift()!();
+    while (waiters.length) waiters.shift()?.();
   };
   stream.setEncoding("utf8");
   stream.on("data", (chunk: string) => {
@@ -168,7 +168,9 @@ function killQuietly(
   if (pid === undefined) return;
   try {
     process.kill(pid, signal);
-  } catch { /* Already exited. */ }
+  } catch {
+    /* Already exited. */
+  }
 }
 
 const root = await mkdtemp(join(tmpdir(), "bot-api-deno-ci-"));
@@ -366,7 +368,8 @@ try {
           "Server should run in its own process group",
         );
         const signaledAt = performance.now();
-        process.kill(-launcher.pid!, signal);
+        assert.ok(launcher.pid);
+        process.kill(-launcher.pid, signal);
         assert.equal(await output.next(), `graceful ${signal}`);
         let timer: ReturnType<typeof setTimeout> | undefined;
         const exitStatus = await Promise.race([
@@ -421,10 +424,7 @@ try {
     if (target === "win32-x64") {
       if (process.platform === "win32") {
         const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
-        await copyFile(
-          join(systemRoot, "System32", "hostname.exe"),
-          binPath,
-        );
+        await copyFile(join(systemRoot, "System32", "hostname.exe"), binPath);
       } else {
         await writeFile(binPath, "stub-win32-binary");
       }
@@ -438,9 +438,9 @@ try {
           '  echo "  --api-id <arg>"',
           "  exit 0",
           "fi",
-          `exec ${JSON.stringify(process.execPath)} ${
-            JSON.stringify(fixtureServer)
-          } "$@"`,
+          `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(
+            fixtureServer,
+          )} "$@"`,
           "",
         ].join("\n"),
       );
@@ -452,13 +452,11 @@ try {
       await readFile(join(stage, "package.json"), "utf8"),
     );
     const [info] = JSON.parse(
-      await command("npm", [
-        "pack",
-        "--ignore-scripts",
-        "--json",
-        "--pack-destination",
-        tarballs,
-      ], { cwd: stage }),
+      await command(
+        "npm",
+        ["pack", "--ignore-scripts", "--json", "--pack-destination", tarballs],
+        { cwd: stage },
+      ),
     );
     packages.push({
       name: manifest.name,
@@ -473,13 +471,11 @@ try {
     await readFile("dist/npm-launcher/package.json", "utf8"),
   );
   const [launcherInfo] = JSON.parse(
-    await command("npm", [
-      "pack",
-      "--ignore-scripts",
-      "--json",
-      "--pack-destination",
-      tarballs,
-    ], { cwd: resolve("dist/npm-launcher") }),
+    await command(
+      "npm",
+      ["pack", "--ignore-scripts", "--json", "--pack-destination", tarballs],
+      { cwd: resolve("dist/npm-launcher") },
+    ),
   );
   packages.push({
     name: launcherManifest.name,
@@ -490,10 +486,8 @@ try {
   });
 
   const downloaded = new Set<string>();
-  const registry = await testRegistry(
-    packages,
-    tarballs,
-    (name) => downloaded.add(name),
+  const registry = await testRegistry(packages, tarballs, (name) =>
+    downloaded.add(name),
   );
   try {
     const consumer = join(root, "consumer");
@@ -606,6 +600,6 @@ try {
   }
 } finally {
   await rm(root, { recursive: true, force: true }).catch((error) =>
-    console.warn(`Could not remove ${root}: ${error}`)
+    console.warn(`Could not remove ${root}: ${error}`),
   );
 }

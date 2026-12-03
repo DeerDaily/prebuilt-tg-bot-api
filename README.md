@@ -97,12 +97,12 @@ to forced termination and cannot provide the same graceful-shutdown guarantee.
 The launcher automatically selects a platform package under `@deerdaily/`. Keep
 optional dependencies enabled when installing.
 
-| Package suffix         | Native server             |
-| ---------------------- | ------------------------- |
-| `bot-api-linux-x64`    | Linux x64 (glibc & musl)  |
-| `bot-api-linux-arm64`  | Linux arm64 (glibc & musl)|
-| `bot-api-darwin-arm64` | macOS 15+ Apple Silicon   |
-| `bot-api-win32-x64`    | Windows x64               |
+| Package suffix         | Native server              |
+| ---------------------- | -------------------------- |
+| `bot-api-linux-x64`    | Linux x64 (glibc & musl)   |
+| `bot-api-linux-arm64`  | Linux arm64 (glibc & musl) |
+| `bot-api-darwin-arm64` | macOS 15+ Apple Silicon    |
+| `bot-api-win32-x64`    | Windows x64                |
 
 Linux servers use fully static musl builds even on glibc hosts, avoiding a
 minimum glibc version for the server. DNS behavior and memory/performance

@@ -544,8 +544,9 @@ test("stopping aborts a pending readiness wait", async () => {
 test(
   "stop escalates when SIGTERM is ignored",
   { skip: process.platform === "win32", timeout: 5_000 },
-  async () => {
+  async (t) => {
     const server = await mockServer(["--ignore-term"]);
+    t.after(() => killQuietly(server.pid));
     try {
       await server.ready();
     } finally {

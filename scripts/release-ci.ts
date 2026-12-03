@@ -38,6 +38,7 @@ import {
   validateReleaseCommit,
   verifyTarball,
 } from "./release.ts";
+import { targets } from "./targets.ts";
 
 const bundle = "dist/release-bundle";
 const metadata = "dist/release-metadata";
@@ -128,8 +129,17 @@ async function prepare(kind: ReleaseKind): Promise<void> {
     const launcherManifest = JSON.parse(
       await readFile("dist/npm-launcher/package.json", "utf8"),
     );
-    release.binaryVersion =
-      launcherManifest.dependencies?.["@deerdaily/bot-api-binaries"];
+    const binaryVersions = new Set(
+      targets.map((target) =>
+        launcherManifest.optionalDependencies?.[`@deerdaily/bot-api-${target}`]
+      ),
+    );
+    assert.equal(
+      binaryVersions.size,
+      1,
+      "Launcher optionalDependencies must pin one binary version",
+    );
+    release.binaryVersion = [...binaryVersions][0];
     await mkdir("dist/packages", { recursive: true });
     packed = JSON.parse(
       await command("npm", [

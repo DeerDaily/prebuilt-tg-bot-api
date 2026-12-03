@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { targetFor } from "../packages/binaries/meta/index.js";
+import { targetFor } from "../packages/launcher/src/binary.ts";
 import type { PackedPackage } from "./assemble.ts";
 import { command } from "./command.ts";
 import { testRegistry } from "./registry.ts";
@@ -27,19 +27,13 @@ const tarballs = join(temporary, "tarballs");
 await mkdir(tarballs);
 try {
   const packages: PackedPackage[] = [];
-  for (const target of [...targets, "meta"]) {
+  for (const target of targets) {
     const stage = join(temporary, target);
     await mkdir(stage);
-    for (
-      const file of target === "meta"
-        ? ["package.json", "index.js", "index.d.ts", "LICENSE"]
-        : ["package.json"]
-    ) {
-      await copyFile(
-        `packages/binaries/${target}/${file}`,
-        join(stage, file),
-      );
-    }
+    await copyFile(
+      `packages/binaries/${target}/package.json`,
+      join(stage, "package.json"),
+    );
     const manifest = JSON.parse(
       await readFile(join(stage, "package.json"), "utf8"),
     );
@@ -120,19 +114,18 @@ try {
     try {
       hostTarget = targetFor(process.platform, process.arch);
     } catch {
-      // Unsupported hosts should install only the launcher and meta-package.
+      // Unsupported hosts should install only the launcher.
     }
     const expected = new Set([
       "@deerdaily/bot-api",
-      "@deerdaily/bot-api-binaries",
       ...(hostTarget ? [`@deerdaily/bot-api-${hostTarget}`] : []),
     ]);
     assert.deepEqual(
       downloaded,
       expected,
       hostTarget
-        ? "npm should download only the launcher, meta-package, and matching platform package"
-        : "npm should download only the launcher and meta-package on unsupported hosts",
+        ? "npm should download only the launcher and matching platform package"
+        : "npm should download only the launcher on unsupported hosts",
     );
     // Verify the published package exports map from a consumer directory.
     await command(process.execPath, [
@@ -142,15 +135,30 @@ try {
     ], { cwd: consumer });
     // Verify published declarations are self-contained without @types/node or
     // relative .ts import specifiers (works with skipLibCheck: false).
-    const declarationPath = join(
+    const packageRoot = join(
       consumer,
       "node_modules",
       "@deerdaily",
       "bot-api",
-      "src",
-      "api.d.ts",
     );
-    const declaration = await readFile(declarationPath, "utf8");
+    const entryDeclaration = await readFile(
+      join(packageRoot, "mod.d.ts"),
+      "utf8",
+    );
+    assert.match(
+      entryDeclaration,
+      /from ["']\.\/src\/api\.js["']/,
+      "Published mod.d.ts should re-export from ./src/api.js",
+    );
+    assert.doesNotMatch(
+      entryDeclaration,
+      /\.ts["']/,
+      "Published mod.d.ts should not reference .ts specifiers",
+    );
+    const declaration = await readFile(
+      join(packageRoot, "src", "api.d.ts"),
+      "utf8",
+    );
     assert.doesNotMatch(
       declaration,
       /\bimport\b|\bcreateServer\b|\bAbortSignal\b|\.ts["']/,

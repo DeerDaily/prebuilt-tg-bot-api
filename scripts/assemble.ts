@@ -73,7 +73,6 @@ export async function assemble(
   const packed: PackedPackage[] = [];
   const directories = [
     ...targets.map((target) => `packages/binaries/${target}`),
-    "packages/binaries/meta",
     ...(includeLauncher ? ["dist/npm-launcher"] : []),
   ];
   for (const directory of directories) {

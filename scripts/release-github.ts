@@ -10,6 +10,7 @@ import {
   validateRun,
   type WorkflowRun,
 } from "./release.ts";
+import { targets } from "./targets.ts";
 
 export async function githubRun(
   id: string,
@@ -99,10 +100,12 @@ export async function checkReleaseVersions(release: Release): Promise<void> {
   );
   if (release.kind === "launcher") {
     assert.equal(release.binaryVersion, upstream.version);
-    assert.equal(
-      launcher.dependencies?.["@deerdaily/bot-api-binaries"],
-      release.binaryVersion,
-    );
+    for (const target of targets) {
+      assert.equal(
+        launcher.optionalDependencies?.[`@deerdaily/bot-api-${target}`],
+        release.binaryVersion,
+      );
+    }
   }
   for (const pkg of release.packages) {
     assert.equal(

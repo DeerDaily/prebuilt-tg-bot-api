@@ -16,9 +16,9 @@ npm run verify
 npm run versions
 ```
 
-`verify` checks TypeScript types and runs the launcher, meta-package, and script
-test suites. It also generates and tests the npm launcher. `versions` checks
-that manifests and binary pins agree.
+`verify` checks TypeScript types and runs the launcher and script test suites.
+It also generates and tests the npm launcher. `versions` checks that manifests
+and binary pins agree.
 
 Local tests use scripts in place of the native server. No C++ toolchain,
 registry credentials, or Telegram credentials are needed. To try the launcher
@@ -27,9 +27,6 @@ with an existing server:
 ```sh
 TELEGRAM_BOT_API_BINARY=/path/to/existing/server npm run dev -- --help
 ```
-
-`scripts/local-resolve.mjs` maps `@deerdaily/bot-api-binaries` to the checked-in
-resolver for pre-publication work. Production uses the installed npm dependency.
 
 **All native builds belong in GitHub Actions.** Do not install native build
 tools or run the native build scripts locally as part of this project's
@@ -40,7 +37,7 @@ development workflow.
 | Path                 | Purpose                                                                           |
 | -------------------- | --------------------------------------------------------------------------------- |
 | `packages/launcher/` | TypeScript CLI, API, lifecycle handling, and tests.                               |
-| `packages/binaries/` | Platform package manifests and the binary resolver meta-package.                  |
+| `packages/binaries/` | Platform package manifests for the four supported native targets.                 |
 | `scripts/`           | Version checks, npm conversion, native build recipes, packaging, and smoke tests. |
 | `.github/workflows/` | Checks, native builds, publication, and upstream monitoring.                      |
 | `upstream.json`      | Immutable upstream source pin and native package version.                         |
@@ -78,10 +75,11 @@ enterprise DNS configuration. Follow-up coverage is tracked in [KIV.md](KIV.md).
 
 ## Version changes and releases
 
-Binary packages and `bot-api-binaries` share the version recorded in
-`upstream.json`; rebuilds use `-build.N`. The launcher has its own version and
-pins an exact binary version in `packages/launcher/package.json`. Launcher-only
-fixes keep that pin; adopting a new upstream server requires a launcher release.
+Binary packages share the version recorded in `upstream.json`; rebuilds use
+`-build.N`. The launcher has its own version and pins the four exact binary
+package versions in `packages/launcher/package.json` under
+`optionalDependencies`. Launcher-only fixes keep those pins; adopting a new
+upstream server requires a launcher release.
 
 At bootstrap, upstream had no Git tags. The initial pin is the immutable
 [commit declaring version 10.3](https://github.com/tdlib/telegram-bot-api/commit/2efabc722e9493b9cac450233198d09e5cea0573).

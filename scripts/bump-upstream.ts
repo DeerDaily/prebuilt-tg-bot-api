@@ -58,22 +58,23 @@ export async function bump(
   validateVersionAdvance(pin.version, version);
   const launcher = await read("packages/launcher/package.json");
   assert.equal(
-    launcher.dependencies?.["@deerdaily/bot-api-binaries"],
-    pin.version,
-    "Launcher package.json does not contain the old binary pin",
+    Object.keys(launcher.optionalDependencies ?? {}).length,
+    targets.length,
+    "Launcher package.json optionalDependencies must match the supported targets",
   );
-  for (const target of [...targets, "meta"]) {
+  for (const target of targets) {
+    const name = `@deerdaily/bot-api-${target}`;
+    assert.equal(
+      launcher.optionalDependencies?.[name],
+      pin.version,
+      `Launcher package.json does not contain the old ${name} pin`,
+    );
     const path = `packages/binaries/${target}/package.json`;
     const manifest = await read(path);
     manifest.version = version;
-    if (target === "meta") {
-      for (const name of Object.keys(manifest.optionalDependencies)) {
-        manifest.optionalDependencies[name] = version;
-      }
-    }
     update(path, manifest);
+    launcher.optionalDependencies[name] = version;
   }
-  launcher.dependencies["@deerdaily/bot-api-binaries"] = version;
   const parsed = versionParts(launcher.version);
   assert.equal(
     parsed.build,

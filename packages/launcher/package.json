@@ -13,19 +13,23 @@
   },
   "exports": {
     ".": {
-      "types": "./src/api.d.ts",
+      "types": "./mod.d.ts",
       "default": "./mod.js"
     }
   },
   "files": [
     "*.js",
+    "mod.d.ts",
     "src/*.js",
     "src/api.d.ts",
     "README.md",
     "LICENSE"
   ],
-  "dependencies": {
-    "@deerdaily/bot-api-binaries": "10.3.0"
+  "optionalDependencies": {
+    "@deerdaily/bot-api-linux-x64": "10.3.0",
+    "@deerdaily/bot-api-linux-arm64": "10.3.0",
+    "@deerdaily/bot-api-darwin-arm64": "10.3.0",
+    "@deerdaily/bot-api-win32-x64": "10.3.0"
   },
   "repository": {
     "type": "git",

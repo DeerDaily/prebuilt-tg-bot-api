@@ -1,19 +1,20 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { once } from "node:events";
+import fs from "node:fs";
 import { createServer as createNetServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import process from "node:process";
 import type { Readable } from "node:stream";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { argumentsFor, createServer, readinessHost } from "./src/api.ts";
+import { resolveBinary, targetFor } from "./src/binary.ts";
 import { spawnServer } from "./src/process.ts";
-import { resolveBinary } from "./src/binary.ts";
 
 const fixture = fileURLToPath(new URL("./fixtures/server.ts", import.meta.url));
 const root = fileURLToPath(new URL("../../", import.meta.url));
-const localResolve =
-  new URL("../../scripts/local-resolve.mjs", import.meta.url).href;
 
 function withRuntime<T>(fn: () => T): T {
   const previous = process.env.TELEGRAM_BOT_API_BINARY;
@@ -163,6 +164,81 @@ function processGroup(pid: number): Promise<number> {
   });
 }
 
+test("all four supported targets", () => {
+  for (const arch of ["x64", "arm64"]) {
+    assert.equal(targetFor("linux", arch), `linux-${arch}`);
+  }
+  assert.equal(targetFor("darwin", "arm64"), "darwin-arm64");
+  assert.equal(targetFor("win32", "x64"), "win32-x64");
+});
+
+test("unsupported targets name the failing platform", () => {
+  for (
+    const [os, arch] of [
+      ["darwin", "x64"],
+      ["win32", "arm64"],
+      ["linux", "ia32"],
+      ["freebsd", "x64"],
+    ]
+  ) {
+    assert.throws(() => targetFor(os, arch), new RegExp(`${os}-${arch}`));
+  }
+});
+
+let hostTarget: string | undefined;
+try {
+  hostTarget = targetFor(process.platform, process.arch);
+} catch {
+  // Unsupported hosts still run targetFor() tests above.
+}
+
+test("resolves the installed platform binary and rejects missing ones", {
+  skip: !hostTarget,
+}, async () => {
+  const executable = process.platform === "win32"
+    ? "telegram-bot-api.exe"
+    : "telegram-bot-api";
+  const rootDir = fs.realpathSync(
+    fs.mkdtempSync(join(tmpdir(), "bot-api-binary-")),
+  );
+  try {
+    fs.writeFileSync(
+      join(rootDir, "package.json"),
+      JSON.stringify({ type: "module" }),
+    );
+    const pkg = join(
+      rootDir,
+      "node_modules",
+      "@deerdaily",
+      `bot-api-${hostTarget}`,
+    );
+    fs.mkdirSync(join(pkg, "bin"), { recursive: true });
+    fs.writeFileSync(
+      join(pkg, "package.json"),
+      JSON.stringify({
+        name: `@deerdaily/bot-api-${hostTarget}`,
+      }),
+    );
+    const binary = join(pkg, "bin", executable);
+    fs.copyFileSync(
+      new URL("./src/binary.ts", import.meta.url),
+      join(rootDir, "binary.ts"),
+    );
+    const resolver = await import(
+      pathToFileURL(join(rootDir, "binary.ts")).href
+    ) as { resolveBinaryPath(): string };
+
+    assert.throws(
+      () => resolver.resolveBinaryPath(),
+      new RegExp(`Cannot resolve @deerdaily/bot-api-${hostTarget}`),
+    );
+    fs.writeFileSync(binary, "");
+    assert.equal(resolver.resolveBinaryPath(), binary);
+  } finally {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
 test("override skips absent platform package resolution", () => {
   withRuntime(() => assert.equal(resolveBinary(), process.execPath));
 });
@@ -210,8 +286,6 @@ test("CLI preserves arguments, environment, and exit status", async () => {
   const child = spawn(
     process.execPath,
     [
-      "--import",
-      localResolve,
       "packages/launcher/cli.ts",
       "-e",
       script,
@@ -315,8 +389,6 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
       const child = spawn(
         process.execPath,
         [
-          "--import",
-          localResolve,
           "packages/launcher/cli.ts",
           "-e",
           script,
@@ -350,8 +422,6 @@ test(
     const launcher = spawn(
       process.execPath,
       [
-        "--import",
-        localResolve,
         "packages/launcher/cli.ts",
         fileURLToPath(
           new URL("./fixtures/upstream_signals.ts", import.meta.url),
@@ -392,8 +462,6 @@ function host(port: number, mode: "run" | "exit" | "stop-exit") {
   return spawn(
     process.execPath,
     [
-      "--import",
-      localResolve,
       "packages/launcher/fixtures/host.ts",
       String(port),
       mode,

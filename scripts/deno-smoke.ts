@@ -102,6 +102,8 @@ try {
     const consumer = join(root, "consumer");
     const denoDir = join(root, "deno-dir");
     await mkdir(consumer);
+    // Deno discovers local .npmrc files relative to a workspace manifest.
+    await writeFile(join(consumer, "deno.json"), "{}\n");
     await writeFile(
       join(consumer, ".npmrc"),
       `@deerdaily:registry=http://127.0.0.1:${registry.port}/\n`,

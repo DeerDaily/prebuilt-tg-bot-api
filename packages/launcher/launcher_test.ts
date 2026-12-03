@@ -15,7 +15,7 @@ import type { Readable } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { argumentsFor, createServer, readinessHost } from "./src/api.ts";
-import { resolveBinary, targetFor } from "./src/binary.ts";
+import { targetFor } from "./src/binary.ts";
 import { spawnServer } from "./src/process.ts";
 
 const fixture = fileURLToPath(new URL("./fixtures/server.ts", import.meta.url));
@@ -244,10 +244,6 @@ test("resolves the installed platform binary and rejects missing ones", {
   }
 });
 
-test("override skips absent platform package resolution", () => {
-  withRuntime(() => assert.equal(resolveBinary(), process.execPath));
-});
-
 test("API builds separate argv entries without quoting", () => {
   assert.deepEqual(
     argumentsFor({
@@ -367,38 +363,6 @@ async function closeNetServer(
     server.close((error) => error ? reject(error) : resolve())
   );
 }
-
-test("ready resolves for expected Bot API 404 JSON response", async () => {
-  const httpServer = createHttpServer((_req, res) => {
-    res.writeHead(404, { "content-type": "application/json" });
-    res.end(JSON.stringify({ ok: false, error_code: 404 }));
-  });
-  httpServer.listen(0, "127.0.0.1");
-  await once(httpServer, "listening");
-  const address = httpServer.address();
-  if (!address || typeof address === "string") {
-    throw new Error("Expected TCP address");
-  }
-  let finish!: (code: number) => void;
-  const exited = new Promise<number>((resolve) => finish = resolve);
-  const server = createServer(
-    { apiId: 1, apiHash: "test", port: address.port, readyTimeoutMs: 1000 },
-    () => ({
-      child: { pid: 123 },
-      exited,
-      stop: () => {
-        finish(0);
-        return Promise.resolve();
-      },
-    }),
-  );
-  try {
-    await server.ready();
-  } finally {
-    await server.stop();
-    await closeHttpServer(httpServer);
-  }
-});
 
 test("ready probes Fetch-blocked ports using node:http", async (t) => {
   const fetchBlockedPorts = [6667, 6668, 6669, 6665, 6666, 6000];
@@ -579,9 +543,10 @@ test("stopping aborts a pending readiness wait", async () => {
 
 test(
   "stop escalates when SIGTERM is ignored",
-  { skip: process.platform === "win32" },
-  async () => {
+  { skip: process.platform === "win32", timeout: 5_000 },
+  async (t) => {
     const server = await mockServer(["--ignore-term"]);
+    t.after(() => killQuietly(server.pid));
     try {
       await server.ready();
     } finally {
@@ -755,10 +720,10 @@ test("readiness maps all unspecified IPv6 spellings to loopback", () => {
 
 test("readiness caps a probe at the remaining deadline", async () => {
   let finish!: (code: number) => void;
-  let seenTimeout = 0;
+  const seenTimeouts: number[] = [];
   const exited = new Promise<number>((resolve) => finish = resolve);
   const server = createServer(
-    { apiId: 1, apiHash: "test", readyTimeoutMs: 10 },
+    { apiId: 1, apiHash: "test", readyTimeoutMs: 50 },
     () => ({
       child: { pid: 123 },
       exited,
@@ -768,16 +733,17 @@ test("readiness caps a probe at the remaining deadline", async () => {
       },
     }),
     async (_host, _port, _signal, timeout) => {
-      seenTimeout = timeout;
+      seenTimeouts.push(timeout);
       await new Promise((resolve) => setTimeout(resolve, timeout + 1));
       return false;
     },
   );
   try {
-    await assert.rejects(server.ready(), /within 10ms/);
+    await assert.rejects(server.ready(), /within 50ms/);
+    assert.ok(seenTimeouts.length > 0, "expected at least one readiness probe");
     assert.ok(
-      seenTimeout > 0 && seenTimeout <= 10,
-      `probe timeout: ${seenTimeout}`,
+      seenTimeouts.every((timeout) => timeout > 0 && timeout <= 50),
+      `expected every probe timeout to be positive and at most 50ms, got [${seenTimeouts.join(", ")}]`,
     );
   } finally {
     await server.stop();

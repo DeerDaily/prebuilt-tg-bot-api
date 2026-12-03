@@ -83,7 +83,14 @@ export function spawnServer(
       );
     });
     kill = (signal) => {
-      child.kill(signal);
+      // On POSIX, signal the child PID directly instead of child.kill() so
+      // Deno's ChildProcess shim does not prematurely record signalCode and
+      // mask a graceful exit code 0 as 128 + signal.
+      if (!windows && pid !== undefined) {
+        process.kill(pid, signal);
+      } else {
+        child.kill(signal);
+      }
     };
   } catch (error) {
     throw new Error(
@@ -108,9 +115,11 @@ export function spawnServer(
       }
     } catch (error) {
       // The child can exit between checking its status and sending the signal.
+      const code = (error as { code?: unknown })?.code;
       if (
-        !(error instanceof Error) ||
-        !/No such process|not found|terminated/i.test(error.message)
+        code !== "ESRCH" &&
+        (!(error instanceof Error) ||
+          !/ESRCH|No such process|not found|terminated/i.test(error.message))
       ) throw error;
     }
   };

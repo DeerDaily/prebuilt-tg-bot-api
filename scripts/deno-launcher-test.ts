@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
   chmod,
@@ -14,6 +14,7 @@ import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import process from "node:process";
+import type { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { targetFor } from "../packages/launcher/src/binary.ts";
 import type { PackedPackage } from "./assemble.ts";
@@ -80,6 +81,94 @@ async function unusedPort(): Promise<number> {
     listener.close((error) => error ? reject(error) : resolvePromise())
   );
   return port;
+}
+
+function lineReader(stream: Readable) {
+  let buffer = "";
+  let ended = false;
+  let streamError: unknown;
+  const waiters: Array<() => void> = [];
+  const wake = () => {
+    while (waiters.length) waiters.shift()!();
+  };
+  stream.setEncoding("utf8");
+  stream.on("data", (chunk: string) => {
+    buffer += chunk;
+    wake();
+  });
+  stream.on("end", () => {
+    ended = true;
+    wake();
+  });
+  stream.on("error", (error) => {
+    streamError = error;
+    wake();
+  });
+  return {
+    async next(timeoutMs = 5_000): Promise<string> {
+      const deadline = performance.now() + timeoutMs;
+      while (!buffer.includes("\n")) {
+        if (streamError) throw streamError;
+        if (ended) throw new Error("output ended");
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) throw new Error(`no output within ${timeoutMs}ms`);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await new Promise<void>((resolvePromise, reject) => {
+          const onWake = () => {
+            clearTimeout(timer);
+            resolvePromise();
+          };
+          waiters.push(onWake);
+          timer = setTimeout(() => {
+            const index = waiters.indexOf(onWake);
+            if (index >= 0) waiters.splice(index, 1);
+            reject(new Error(`no output within ${timeoutMs}ms`));
+          }, remaining);
+        });
+      }
+      const index = buffer.indexOf("\n");
+      const line = buffer.slice(0, index).replace(/\r$/, "");
+      buffer = buffer.slice(index + 1);
+      return line;
+    },
+    cancel(): void {
+      stream.destroy();
+    },
+  };
+}
+
+function childStatus(
+  child: ChildProcess,
+): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return Promise.resolve({
+      code: child.exitCode,
+      signal: child.signalCode,
+    });
+  }
+  return new Promise((resolvePromise, reject) => {
+    child.once("error", reject);
+    child.once("exit", (code, signal) => resolvePromise({ code, signal }));
+  });
+}
+
+function processGroup(pid: number): Promise<number> {
+  return new Promise((resolvePromise, reject) => {
+    execFile("ps", ["-o", "pgid=", "-p", String(pid)], (error, stdout) => {
+      if (error) reject(error);
+      else resolvePromise(Number(stdout.trim()));
+    });
+  });
+}
+
+function killQuietly(
+  pid: number | undefined,
+  signal: NodeJS.Signals = "SIGKILL",
+): void {
+  if (pid === undefined) return;
+  try {
+    process.kill(pid, signal);
+  } catch { /* Already exited. */ }
 }
 
 const root = await mkdtemp(join(tmpdir(), "bot-api-deno-ci-"));
@@ -175,7 +264,8 @@ try {
   );
   assert.equal(builtApiResult.stdout.trim(), "built-api-ok");
 
-  // Confirm API readiness genuinely requires --allow-net (unlike CLI).
+  // Confirm missing --allow-net fails immediately with a permission error
+  // rather than retrying until the readiness timeout expires.
   const apiNoNetPort = await unusedPort();
   const builtApiNoNetScript = join(fixtureCwd, "built-api-no-net.ts");
   await writeFile(
@@ -184,7 +274,7 @@ try {
       `import { createServer } from ${JSON.stringify(apiJsUrl)};`,
       `import { spawnServer } from ${JSON.stringify(processJsUrl)};`,
       `const server = createServer(`,
-      `  { apiId: 123, apiHash: "test", port: ${apiNoNetPort}, readyTimeoutMs: 250, stopTimeoutMs: 200 },`,
+      `  { apiId: 123, apiHash: "test", port: ${apiNoNetPort}, readyTimeoutMs: 5000, stopTimeoutMs: 200 },`,
       `  (flags) => spawnServer([${JSON.stringify(fixtureServer)}, ...flags]),`,
       `);`,
       `try {`,
@@ -195,6 +285,7 @@ try {
       "",
     ].join("\n"),
   );
+  const noNetStarted = performance.now();
   const builtApiNoNet = await runDeno(
     [
       "run",
@@ -210,11 +301,106 @@ try {
       binaryOverride: process.execPath,
     },
   );
+  const noNetElapsed = performance.now() - noNetStarted;
   assert.notEqual(
     builtApiNoNet.code,
     0,
     "API readiness must not succeed without --allow-net",
   );
+  assert.ok(
+    noNetElapsed < 3_500,
+    `Expected immediate permission failure instead of waiting for timeout (${noNetElapsed}ms)`,
+  );
+  assert.match(
+    builtApiNoNet.stderr,
+    /Requires net access|--allow-net|NotCapable|PermissionDenied/i,
+    builtApiNoNet.stderr,
+  );
+  assert.doesNotMatch(
+    builtApiNoNet.stderr,
+    /did not respond/i,
+    builtApiNoNet.stderr,
+  );
+
+  // 2b. Built CLI process-group graceful shutdown under Deno (Unix):
+  //     must relay one signal to the isolated server, wait for graceful exit,
+  //     and return the child's exact exit code 0 (not 130/143).
+  if (process.platform !== "win32") {
+    const upstreamSignals = resolve(
+      "packages/launcher/fixtures/upstream_signals.ts",
+    );
+    for (const signal of ["SIGINT", "SIGTERM"] as const) {
+      const env: Record<string, string> = {};
+      for (const [key, value] of Object.entries(process.env)) {
+        if (value !== undefined) env[key] = value;
+      }
+      env.DENO_DIR = denoDirFixture;
+      env.TELEGRAM_BOT_API_BINARY = process.execPath;
+      const launcher = spawn(
+        "deno",
+        [
+          "run",
+          "--no-prompt",
+          "--allow-read",
+          "--allow-env",
+          "--allow-run",
+          cliJs,
+          upstreamSignals,
+        ],
+        {
+          cwd: fixtureCwd,
+          env,
+          stdio: ["ignore", "pipe", "inherit"],
+          detached: true,
+        },
+      );
+      const statusPromise = childStatus(launcher);
+      const output = lineReader(launcher.stdout);
+      let serverPid: number | undefined;
+      try {
+        serverPid = Number((await output.next()).replace("ready ", ""));
+        assert.ok(serverPid > 0, `Expected server PID, got ${serverPid}`);
+        assert.notEqual(
+          await processGroup(serverPid),
+          launcher.pid,
+          "Server should run in its own process group",
+        );
+        const signaledAt = performance.now();
+        process.kill(-launcher.pid!, signal);
+        assert.equal(await output.next(), `graceful ${signal}`);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const exitStatus = await Promise.race([
+          statusPromise,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Error(`Deno CLI still running after ${signal}`)),
+              5_000,
+            );
+          }),
+        ]).finally(() => clearTimeout(timer));
+        const waitMs = performance.now() - signaledAt;
+        assert.ok(
+          waitMs >= 100,
+          `Deno CLI exited too early (${waitMs}ms) while child was shutting down`,
+        );
+        assert.equal(
+          exitStatus.signal,
+          null,
+          `Expected normal exit after ${signal}, got signal ${exitStatus.signal}`,
+        );
+        assert.equal(
+          exitStatus.code,
+          0,
+          `Expected child exit code 0 after ${signal}, got ${exitStatus.code}`,
+        );
+      } finally {
+        if (launcher.pid !== undefined) killQuietly(-launcher.pid);
+        killQuietly(serverPid);
+        output.cancel();
+        await statusPromise;
+      }
+    }
+  }
 
   // 3. Real npm:@deerdaily/bot-api resolution via loopback registry with
   //    fresh consumer dir, fresh DENO_DIR, TELEGRAM_BOT_API_BINARY unset,

@@ -400,6 +400,57 @@ test("ready resolves for expected Bot API 404 JSON response", async () => {
   }
 });
 
+test("ready probes Fetch-blocked ports using node:http", async (t) => {
+  const fetchBlockedPorts = [6667, 6668, 6669, 6665, 6666, 6000];
+  let httpServer: HttpServer | undefined;
+  let boundPort: number | undefined;
+  for (const candidate of fetchBlockedPorts) {
+    const server = createHttpServer((_req, res) => {
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({ ok: false, error_code: 404, description: "Not Found" }),
+      );
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(candidate, "127.0.0.1", () => {
+          server.off("error", reject);
+          resolve();
+        });
+      });
+      httpServer = server;
+      boundPort = candidate;
+      break;
+    } catch {
+      server.close();
+    }
+  }
+  if (!httpServer || boundPort === undefined) {
+    t.skip("All candidate Fetch-blocked ports are in use on this host");
+    return;
+  }
+  let finish!: (code: number) => void;
+  const exited = new Promise<number>((resolve) => finish = resolve);
+  const server = createServer(
+    { apiId: 1, apiHash: "test", port: boundPort, readyTimeoutMs: 1000 },
+    () => ({
+      child: { pid: 123 },
+      exited,
+      stop: () => {
+        finish(0);
+        return Promise.resolve();
+      },
+    }),
+  );
+  try {
+    await server.ready();
+  } finally {
+    await server.stop();
+    await closeHttpServer(httpServer);
+  }
+});
+
 test("ready rejects an unrelated HTTP server on the port", async () => {
   for (
     const responder of [

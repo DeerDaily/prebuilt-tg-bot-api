@@ -1,3 +1,4 @@
+import { type IncomingMessage, request } from "node:http";
 import { isIP } from "node:net";
 import {
   type RunningProcess,
@@ -55,62 +56,100 @@ function formatUrlHost(host: string): string {
   return isIP(host) === 6 ? `[${host}]` : host;
 }
 
-async function probe(
+function isPermissionError(error: unknown): error is Error {
+  return error instanceof Error &&
+    (error.name === "NotCapable" || error.name === "PermissionDenied");
+}
+
+function probe(
   host: string,
   port: number,
   signal: AbortSignal,
   timeoutMs: number,
 ): Promise<boolean> {
-  if (signal.aborted || timeoutMs <= 0) return false;
-  const attempt = new AbortController();
-  const abort = () => attempt.abort();
-  signal.addEventListener("abort", abort, { once: true });
-  // Cover connect, response headers, and body reads, capped by the caller's
-  // remaining deadline rather than adding a fixed overrun.
-  const timer = setTimeout(abort, timeoutMs);
-  try {
-    const response = await fetch(
-      `http://${formatUrlHost(host)}:${port}/`,
-      {
-        method: "GET",
-        redirect: "manual",
-        signal: attempt.signal,
-      },
-    );
-    if (response.status !== 404 || !response.body) {
-      await response.body?.cancel().catch(() => {});
-      return false;
-    }
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let text = "";
-    let total = 0;
+  return new Promise((resolve, reject) => {
+    if (signal.aborted || timeoutMs <= 0) return resolve(false);
+    let done = false;
+    let response: IncomingMessage | undefined;
+    let req: ReturnType<typeof request> | undefined;
+    const finish = (ready: boolean, fatalError?: Error) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      signal.removeEventListener("abort", abort);
+      response?.destroy();
+      req?.destroy();
+      if (fatalError) reject(fatalError);
+      else resolve(ready);
+    };
+    const abort = () => finish(false);
+    signal.addEventListener("abort", abort, { once: true });
+    // Cover DNS/connect, response headers, and body reads, capped by the
+    // caller's remaining deadline rather than adding a fixed overrun.
+    const timer = setTimeout(() => finish(false), timeoutMs);
     try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        total += value.byteLength;
-        if (total > 4096) {
-          await reader.cancel().catch(() => {});
-          return false;
-        }
-        text += decoder.decode(value, { stream: true });
-      }
-      text += decoder.decode();
-    } catch {
-      await reader.cancel().catch(() => {});
-      return false;
+      req = request({
+        host,
+        port,
+        path: "/",
+        method: "GET",
+        agent: false,
+        headers: { connection: "close" },
+      });
+    } catch (error) {
+      finish(false, isPermissionError(error) ? error : undefined);
+      return;
     }
-    const parsed: unknown = JSON.parse(text);
-    if (!parsed || typeof parsed !== "object") return false;
-    const record = parsed as Record<string, unknown>;
-    return record.ok === false && record.error_code === 404;
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timer);
-    signal.removeEventListener("abort", abort);
-  }
+    req.on("error", (error) => {
+      finish(false, isPermissionError(error) ? error : undefined);
+    });
+    req.once("response", (res) => {
+      response = res;
+      res.on("error", (error) => {
+        finish(false, isPermissionError(error) ? error : undefined);
+      });
+      if (res.statusCode !== 404) {
+        finish(false);
+        return;
+      }
+      const decoder = new TextDecoder();
+      let text = "";
+      let total = 0;
+      res.on("data", (chunk: Uint8Array | string) => {
+        if (done) return;
+        const bytes = typeof chunk === "string"
+          ? new TextEncoder().encode(chunk)
+          : chunk;
+        total += bytes.byteLength;
+        if (total > 4096) {
+          finish(false);
+          return;
+        }
+        text += decoder.decode(bytes, { stream: true });
+      });
+      res.once("end", () => {
+        if (done) return;
+        text += decoder.decode();
+        try {
+          const parsed: unknown = JSON.parse(text);
+          if (!parsed || typeof parsed !== "object") {
+            finish(false);
+            return;
+          }
+          const record = parsed as Record<string, unknown>;
+          finish(record.ok === false && record.error_code === 404);
+        } catch {
+          finish(false);
+        }
+      });
+      res.once("close", () => finish(false));
+    });
+    try {
+      req.end();
+    } catch (error) {
+      finish(false, isPermissionError(error) ? error : undefined);
+    }
+  });
 }
 
 /** @internal */

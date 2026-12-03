@@ -129,7 +129,7 @@ test(
         () =>
           spawnServer([
             "-e",
-            `require("node:http").createServer((req,res)=>res.end("mock")).listen(${port},"127.0.0.1");process.on("SIGTERM",()=>{});`,
+            `require("node:http").createServer((req,res)=>{res.writeHead(404,{"content-type":"application/json"});res.end('{"ok":false,"error_code":404,"description":"Not Found"}')}).listen(${port},"127.0.0.1");process.on("SIGTERM",()=>{});`,
           ]),
       );
     } finally {

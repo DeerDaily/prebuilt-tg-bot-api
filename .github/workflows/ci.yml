@@ -23,7 +23,6 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run verify
-      - run: npm run versions
       - name: Validate npm package against unpublished dependency fixtures
         run: npm run check-package
       - name: Set up Deno

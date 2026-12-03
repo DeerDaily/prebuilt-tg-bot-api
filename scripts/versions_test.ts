@@ -13,22 +13,17 @@ test(
   () => checkVersions(),
 );
 
-test("upstream pins reject moving references and platform versions", () => {
+test("validatePin requires a commit SHA, a valid binary version, and a matching tag when supplied", () => {
   const sha = "a".repeat(40);
   validatePin(sha, "10.3.0", null);
   validatePin(sha, "10.3.0-build.2", "v10.3");
   assert.throws(() => validatePin("master", "10.3.0", null));
   assert.throws(() => validatePin(sha, "10.3.0-linux-x64", null));
   assert.throws(() => validatePin(sha, "latest", null));
-});
-
-test("version validation rejects malformed numbers and mismatched tags", () => {
-  const sha = "a".repeat(40);
   for (const version of ["01.2.3", "1.02.3", "1.2.03", "10.3.0-build.01"]) {
     assert.throws(() => validatePin(sha, version, null));
   }
   assert.throws(() => validatePin(sha, "10.3.0", "v10.4"), /does not match/);
-  validatePin(sha, "10.3.0-build.2", "v10.3");
 });
 
 test("version advancement rejects rollback while preserving release rebuilds", () => {

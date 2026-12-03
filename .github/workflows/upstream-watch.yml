@@ -30,4 +30,4 @@ jobs:
           body: |
             Pins the new upstream release commit and exact npm versions, and advances the launcher patch to adopt it.
 
-            Review the upstream changes and run the native build matrix. Stage npm packages through OIDC, approve them locally with 2FA, and finalize the GitHub Release before staging and approving the launcher. See RELEASING.md. PRs created with GITHUB_TOKEN need a manual CI dispatch.
+            Review the upstream changes. Merging to `main` automatically builds, smoke-tests, and stages the four binary packages via npm OIDC and creates a draft GitHub Release. Approve the staged binaries with npm 2FA, publish the draft GitHub Release, then re-run `publish-launcher.yml` (if it ran before binary approval) and approve the staged launcher. See RELEASING.md. PRs created with GITHUB_TOKEN need a manual CI dispatch.

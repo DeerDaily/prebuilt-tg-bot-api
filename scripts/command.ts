@@ -32,20 +32,26 @@ function runOutput(
   executable: string,
   argv: string[],
   options: CommandOptions = {},
-): Promise<{ code: number; stdout: string }> {
+): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolvePromise, reject) => {
     const child = spawn(executable, argv, {
       cwd: options.cwd,
       env: options.env ? { ...process.env, ...options.env } : process.env,
       shell: false,
-      stdio: ["ignore", "pipe", "inherit"],
+      stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";
+    let stderr = "";
     child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => stdout += chunk);
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+      process.stderr.write(chunk);
+    });
     child.once("error", reject);
     child.once("close", (code, signal) => {
-      resolvePromise({ code: code ?? (signal ? 1 : 0), stdout });
+      resolvePromise({ code: code ?? (signal ? 1 : 0), stdout, stderr });
     });
   });
 }
@@ -113,30 +119,10 @@ export async function command(
   const { executable, argv } = await invocation(program, args, options.cwd);
   const result = await runOutput(executable, argv, options);
   if (result.code !== 0) {
+    const output = [result.stdout, result.stderr].filter(Boolean).join("\n");
     throw new Error(
-      `${program} ${args[0] ?? ""} failed (${result.code}): ${result.stdout}`,
+      `${program} ${args[0] ?? ""} failed (${result.code}): ${output}`,
     );
   }
   return result.stdout;
-}
-
-/** Preserve npm's interactive browser/OTP authentication on the maintainer's CLI. */
-export async function interactiveCommand(
-  program: string,
-  args: string[],
-): Promise<void> {
-  const { executable, argv } = await invocation(program, args);
-  const code = await new Promise<number>((resolvePromise, reject) => {
-    const child = spawn(executable, argv, {
-      shell: false,
-      stdio: "inherit",
-    });
-    child.once("error", reject);
-    child.once("close", (exitCode, signal) => {
-      resolvePromise(exitCode ?? (signal ? 1 : 0));
-    });
-  });
-  if (code !== 0) {
-    throw new Error(`${program} ${args[0] ?? ""} failed (${code})`);
-  }
 }

@@ -1,20 +1,14 @@
 name: Publish launcher
 on:
+  push:
+    branches: [main]
+    paths:
+      - packages/launcher/**
   workflow_dispatch:
     inputs:
-      expected_sha:
-        description: Reviewed full commit SHA; abort if main has moved
-        required: true
-        type: string
-      staging_run_id:
-        description: Prior staging run to resume (leave empty for a new release)
-        type: string
-      staging_attempt:
-        description: Attempt of the prior staging run
-        type: string
-        default: "1"
       dry_run:
-        description: Prepare and validate only; do not stage or publish
+        description: Validate and build only; skip npm staging
+        required: false
         type: boolean
         default: false
 permissions:
@@ -24,19 +18,11 @@ concurrency:
   cancel-in-progress: false
 jobs:
   stage:
-    if: ${{ github.ref == 'refs/heads/main' && github.sha == inputs.expected_sha }}
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    environment: release
     permissions:
       contents: read
-      actions: read
       id-token: write
-    env:
-      EXPECTED_SHA: ${{ inputs.expected_sha }}
-      GH_TOKEN: ${{ github.token }}
-      STAGING_RUN_ID: ${{ inputs.staging_run_id }}
-      STAGING_ATTEMPT: ${{ inputs.staging_attempt }}
-      DRY_RUN: ${{ inputs.dry_run }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -47,32 +33,17 @@ jobs:
           cache: npm
       - run: npm install --global npm@11.19.0
       - run: npm ci --ignore-scripts
-      - run: node scripts/release-ci.ts preflight
-      - run: npm run verify && npm run versions
-      - name: Pack a new launcher
-        if: ${{ inputs.staging_run_id == '' }}
-        run: node scripts/release-ci.ts prepare launcher
-      - name: Restore exact launcher for a retry
-        if: ${{ inputs.staging_run_id != '' }}
-        run: node scripts/release-ci.ts restore launcher restage
-      - name: Save exact packages before staging
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: release-launcher-${{ github.run_attempt }}
-          path: dist/release-bundle/
-          compression-level: 0
-          retention-days: 30
-          if-no-files-found: error
-      - name: Stage npm packages through OIDC
-        run: node scripts/release-ci.ts stage
-      - name: Save receipts even after partial staging
-        if: ${{ always() && hashFiles('dist/release-metadata/release.json') != '' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: release-metadata-launcher-${{ github.run_attempt }}
-          path: dist/release-metadata/
-          retention-days: 90
-          if-no-files-found: error
-      - name: Report stages
-        if: ${{ always() && hashFiles('dist/release-metadata/release.json') != '' }}
-        run: node scripts/release-ci.ts summary
+      - run: npm run verify
+      - run: npm run versions
+      - run: npm run build:launcher
+      - name: Stage launcher package
+        env:
+          DRY_RUN: ${{ inputs.dry_run == true }}
+        run: node scripts/stage-launcher.ts
+      - name: Write stage summary
+        if: always()
+        shell: bash
+        run: |
+          if [ -f dist/stage-summary.md ]; then
+            cat dist/stage-summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi

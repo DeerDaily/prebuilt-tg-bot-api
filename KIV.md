@@ -8,19 +8,25 @@ limitations belong in the [README](README.md).
 ## First public release
 
 - [x] Bootstrap npm package entries and configure staging-only trusted
-      publishers and the GitHub release environment described in
-      [first-time maintainer setup](RELEASING.md#first-time-maintainer-setup).
-- [ ] Update each active npm trusted publisher to
-      `DeerDaily/prebuilt-tg-bot-api` after the repository transfer (see
-      [first-time maintainer setup](RELEASING.md#first-time-maintainer-setup)).
+      publishers described in
+      [RELEASING.md](RELEASING.md#rollout-prerequisite-npm-trusted-publisher-migration).
+- [ ] Migrate the four active binary npm trusted publishers to
+      `DeerDaily/prebuilt-tg-bot-api` + `build-binaries.yml` and the launcher
+      trusted publisher to `publish-launcher.yml`, removing the `release`
+      environment constraint while keeping `createStagedPackage`-only and
+      package-level 2FA/token restrictions (see
+      [rollout prerequisite](RELEASING.md#rollout-prerequisite-npm-trusted-publisher-migration)).
 - [ ] Remove npm trusted publishers and deprecate (or unpublish, if eligible)
       the retired `0.0.0-bootstrap.0` skeletons for
+      `@deerdaily/bot-api-binaries`,
       `@deerdaily/bot-api-linux-x64-musl`,
       `@deerdaily/bot-api-linux-arm64-musl`, and
       `@deerdaily/bot-api-darwin-x64`.
-- [ ] Exercise the OIDC staging/approval flow on `main`. Private npm 2FA
-      settings are maintainer-reported; the public/API audit cannot
-      independently verify those settings.
+- [ ] Exercise the OIDC auto-staging + npm 2FA approval flow on `main` (binary
+      build/smoke/stage -> npm 2FA batch approval -> publish draft GitHub
+      Release -> launcher stage -> npm 2FA approval). Private npm 2FA settings
+      are maintainer-reported; read-only checks cannot independently verify
+      those settings.
 - [ ] Publish the native packages and publish the launcher to npm using the
       release procedure. Then remove the pending-publication notes from both
       READMEs and update the architecture decision's status.

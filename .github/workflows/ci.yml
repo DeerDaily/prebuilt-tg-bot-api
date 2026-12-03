@@ -30,7 +30,7 @@ jobs:
         uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         with:
           deno-version: v2.x
-      - name: Verify built launcher and npm: package under Deno
+      - name: "Verify built launcher and npm: package under Deno"
         run: node scripts/deno-launcher-test.ts
       - name: Verify built launcher on Node 22
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4

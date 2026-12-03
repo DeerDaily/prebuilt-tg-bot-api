@@ -66,7 +66,10 @@ test("tarball verification and npm receipts reject changed bytes", () => {
 });
 
 test("lookupPublicVersion distinguishes confirmed 404, live 200, and registry errors", async () => {
-  const pkg = binaryPackages()[0];
+  const pkg = binaryPackages("10.3.0").find(({ name }) =>
+    name === "@deerdaily/bot-api-linux-x64"
+  );
+  assert.ok(pkg);
   let requestedUrl: string | undefined;
   const absent = await lookupPublicVersion(pkg, (url) => {
     requestedUrl = String(url);
@@ -74,7 +77,7 @@ test("lookupPublicVersion distinguishes confirmed 404, live 200, and registry er
   });
   assert.equal(
     requestedUrl,
-    `https://registry.npmjs.org/${encodeURIComponent(pkg.name)}/${pkg.version}`,
+    "https://registry.npmjs.org/%40deerdaily%2Fbot-api-linux-x64/10.3.0",
   );
   assert.deepEqual(absent, { status: "absent" });
 

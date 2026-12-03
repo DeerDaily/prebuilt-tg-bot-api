@@ -1,250 +1,206 @@
 # Releasing
 
-## First-time maintainer setup
+Releases follow a strict two-domain boundary:
 
-Use Node 24, npm 11.19.0 (staging requires at least 11.15.0), and an
-authenticated GitHub CLI. Run `npm login` interactively with account 2FA. Normal
-releases use short-lived OIDC in CI and interactive npm approval locally. Do not
-configure `NPM_TOKEN` or `NODE_AUTH_TOKEN` in Actions.
+1. **CI auto-staging (GitHub Actions OIDC):** CI builds, smoke-tests, and runs
+   `npm stage publish --access public --provenance --tag <latest|build>` using
+   stage-only npm Trusted Publishers (`createStagedPackage` permission only).
+   CI never publishes packages live and never receives `NPM_TOKEN` or
+   `NODE_AUTH_TOKEN`.
+2. **Human-only live publication (maintainer npm 2FA):** A maintainer reviews
+   the workflow summary (stage IDs and tarball SHA-512 integrities) and approves
+   the staged packages with npm 2FA via npmjs.com **Staged Packages** (batch
+   approval) or `npm stage approve <stage-id>` locally.
 
-1. Provision the six npm package names under `@deerdaily`: `bot-api-linux-x64`,
-   `bot-api-linux-arm64`, `bot-api-darwin-arm64`,
-   `bot-api-win32-x64`, `bot-api-binaries`, and `bot-api`. npm requires an
-   existing package before trusted publishing can be configured. This repository
-   has already bootstrapped these packages with nonfunctional `0.0.0-bootstrap.0`
-   packages containing only metadata, README, and license (the retired
-   `bot-api-linux-x64-musl`, `bot-api-linux-arm64-musl`, and `bot-api-darwin-x64`
-   skeletons are no longer used). **Do not repeat that publication or point
-   production dependencies at it.** npm assigned both `bootstrap` and `latest` to those
-   initial skeletons; the first approved functional versions will replace
-   `latest`.
-2. Create GitHub's `release` environment. Allow only branch `main`, require the
-   maintainer as reviewer, and disable administrator bypass. A sole maintainer
-   needs **Prevent self-review** disabled to approve their own dispatches.
-3. For each of the five platform/meta packages, set an npm GitHub Actions
-   trusted publisher with owner `DeerDaily`, repository
-   `prebuilt-tg-bot-api`, workflow `publish-binaries.yml`, and environment
-   `release`. For `@deerdaily/bot-api`, use `publish-launcher.yml` instead.
-4. Enable **staged publishing only**, and disable direct publishing on every
-   trusted publisher. The CLI equivalent is:
+## Rollout prerequisite: npm Trusted Publisher migration
+
+**Complete this migration before the first run of the updated workflows on
+`main`.** The package graph now has five active packages under `@deerdaily`:
+four native platform packages (`bot-api-linux-x64`, `bot-api-linux-arm64`,
+`bot-api-darwin-arm64`, `bot-api-win32-x64`) and the launcher (`bot-api`).
+`@deerdaily/bot-api-binaries` has been retired.
+
+Use Node 24 and npm 11.19.0 (staging requires at least 11.15.0) after an
+interactive `npm login` with account 2FA:
+
+1. **Update the four binary Trusted Publishers to `build-binaries.yml`** with
+   owner `DeerDaily`, repository `prebuilt-tg-bot-api`, **no GitHub environment
+   constraint** (remove the previous `release` environment), and
+   `--allow-stage-publish` (`createStagedPackage` only):
 
    ```sh
-   npm trust github <package> --repository DeerDaily/prebuilt-tg-bot-api --file <workflow.yml> --environment release --allow-stage-publish
-   npm trust list <package> --json
+   for pkg in bot-api-linux-x64 bot-api-linux-arm64 bot-api-darwin-arm64 bot-api-win32-x64; do
+     npm trust github "@deerdaily/$pkg" \
+       --repository DeerDaily/prebuilt-tg-bot-api \
+       --file build-binaries.yml \
+       --allow-stage-publish
+     npm trust list "@deerdaily/$pkg" --json
+   done
    ```
 
-   The only permission should be `createStagedPackage`. Remove any other
-   publisher allowing `createPackage`. Set each package to **Require two-factor
-   authentication and disallow tokens** in npm's web settings; `npm trust list`
-   does not verify that separate setting. Revoke obsolete automation tokens and
-   remove their secret references.
-5. Merge the reviewed release tooling into `main`. Run ordinary CI and the
-   native build/smoke matrix for that exact commit, then follow the binary
-   staging steps below. Setup does not itself publish functional versions.
+2. **Update the launcher Trusted Publisher to `publish-launcher.yml`** with
+   owner `DeerDaily`, repository `prebuilt-tg-bot-api`, **no GitHub environment
+   constraint**, and `--allow-stage-publish` (`createStagedPackage` only):
 
-Before the repository transfer, checks on 2026-09-26 confirmed that npm trusted
-publishers had the intended workflow/environment and only `createStagedPackage`.
-The GitHub environment had the intended restrictions. The maintainer reports
-completing npm's separate 2FA setting; that setting was not independently
-exposed by the read-only checks used here. After the transfer, update each npm
-trusted publisher to the owner and repository above before staging another
-release.
+   ```sh
+   npm trust github @deerdaily/bot-api \
+     --repository DeerDaily/prebuilt-tg-bot-api \
+     --file publish-launcher.yml \
+     --allow-stage-publish
+   npm trust list @deerdaily/bot-api --json
+   ```
 
-No publishing credentials are needed for ordinary CI or native builds. Smoke
-tests use a temporary loopback registry. Ordinary CI also validates npm package
-installation against JavaScript dependency fixtures; these checks work before
-functional packages are public, and do not replace native smoke tests. Optional
-`TELEGRAM_API_ID` and `TELEGRAM_API_HASH` secrets add credentialed `getMe`
-coverage; the basic HTTP smoke test always runs. Allow Actions to create PRs if
-you use the manual upstream watcher.
+3. **Verify permissions and remove obsolete publishers:**
+   - Confirm via `npm trust list <package> --json` that every active package
+     grants **only** `createStagedPackage` (remove any publisher granting
+     `createPackage` or referencing the old `publish-binaries.yml` workflow or
+     old repository owner).
+   - Remove the trusted publisher for the retired `@deerdaily/bot-api-binaries`
+     package (as well as the previously retired `bot-api-linux-x64-musl`,
+     `bot-api-linux-arm64-musl`, and `bot-api-darwin-x64` skeletons).
+   - Preserve each active package's **Require two-factor authentication and
+     disallow tokens** setting in npmjs.com web settings (`npm trust list` does
+     not expose that separate setting). Revoke any unused automation tokens.
+
+> [!NOTE]
+> The five active packages were previously bootstrapped on npm with
+> nonfunctional `0.0.0-bootstrap.0` skeletons so Trusted Publishers could be
+> configured. **Do not repeat that publication or point dependencies at it.**
+> The first approved functional versions replace `latest`.
+
+No publishing credentials are needed for ordinary CI or native smoke tests
+(which use a temporary loopback registry). Optional `TELEGRAM_API_ID` and
+`TELEGRAM_API_HASH` secrets add credentialed `getMe` coverage in native HTTP
+smoke tests.
 
 References: [npm staged publishing](https://docs.npmjs.com/staged-publishing/),
 [npm trusted publishers](https://docs.npmjs.com/trusted-publishers/).
 
 ## Two version streams
 
-`upstream.json` records the source commit, optional tag, and native package
-version. All four platform packages and the meta-package use the same exact
-version. A rebuild of the same upstream version uses `-build.N`; never overwrite
-a published version. The launcher is versioned separately in
-`packages/launcher/package.json` and published to npm. A launcher-only fix must
-leave `packages/launcher/package.json`'s binary dependency pin unchanged.
+- **Binaries (`upstream.json` and `packages/binaries/*/package.json`):** All
+  four platform packages share the exact version in `upstream.json`. Rebuilds of
+  the same upstream Bot API version use `-build.N` (staged with `--tag build`);
+  stable versions are staged with `--tag latest`. Never overwrite a published
+  version.
+- **Launcher (`packages/launcher/package.json`):** Versioned independently from
+  binaries and pins all four exact binary package versions under
+  `optionalDependencies`. A launcher-only release leaves all four pins untouched
+  and triggers zero native rebuilds.
 
-Scheduled upstream checks are disabled. To check for a new upstream release,
-manually dispatch `upstream-watch.yml`; it opens a PR when Actions is allowed to
-create pull requests. It prefers numeric upstream tags. Upstream has no tags at
-bootstrap, so the documented fallback is the immutable commit updating
-`project(TelegramBotApi VERSION ...)`. The watcher does not silently rebuild the
-same release after unrelated master commits.
-
-To perform a manual upstream bump or rebuild:
+Scheduled upstream checks are disabled. To check for a new upstream Bot API
+release, manually dispatch `upstream-watch.yml` (which opens a PR when Actions
+is allowed to create PRs). To perform a manual upstream bump or rebuild:
 
 ```sh
 node scripts/bump-upstream.ts <40-character-sha> <x.y.z-or-x.y.z-build.N> [upstream-tag]
-npm run verify
 ```
 
-The script updates manifests, the launcher binary dependency pin, and the
-launcher's patch version. Review the patch version before publishing. Native
-versions never contain the platform name.
+The script updates the four platform manifests, all four `optionalDependencies`
+pins in `packages/launcher/package.json`, the launcher patch version, and
+`upstream.json`. Review the resulting diff in a PR before merging to `main`.
 
-## Build, stage, and approve binaries
+## Releasing binaries (`build-binaries.yml`)
 
-The local `npm run release -- ...` commands retrieve metadata, dispatch release
-workflows, or approve npm stages depending on the subcommand. They never
-install the launcher's native dependencies or download package tarballs.
-`npm run release -- --help` lists the commands. Add `--dry-run` to preview a
-dispatch or validate an approval without performing it.
+`build-binaries.yml` runs on `main` only (both `build` and `stage` are guarded
+with `if: github.ref == 'refs/heads/main'`):
 
-Keep `main` at the same release commit until staging, npm approvals, and GitHub
-Release finalization finish. Release jobs are restricted to `main`, and saved
-artifacts must match its exact SHA.
+- **Automatic trigger:** pushing to `main` touching `upstream.json`,
+  `scripts/build-linux.sh`, `scripts/build-macos.sh`, or
+  `scripts/build-windows.ps1`.
+- **Manual trigger:** `workflow_dispatch` on `main`, with an optional
+  `dry_run` boolean (default `false`). Setting `dry_run=true` skips **both** npm
+  staging and GitHub Release writes while still building, smoke-testing,
+  assembling, and writing the summary.
 
-1. Merge reviewed changes into `main`, check out that commit locally, and
-   require successful ordinary CI. Dispatch `build-binaries.yml` on `main` and
-   wait for all native builds and smoke jobs to pass:
+Pipeline stages:
 
-   ```sh
-   gh workflow run build-binaries.yml --ref main
-   gh run list --workflow build-binaries.yml --limit 5
-   gh run watch <build-run-id> --exit-status
-   ```
+1. **`build` (Blacksmith runners):** Compiles unmodified `tdlib/telegram-bot-api`
+   for `linux-x64`, `linux-arm64`, `darwin-arm64`, and `win32-x64`, verifies
+   `--help`, and uploads `native-<target>` artifacts.
+2. **`smoke` (`smoke.yml`):** Assembles packages, checks Windows static MSVC
+   linkage, runs Node install + `--help` + HTTP smoke, runs Deno `npm:` CLI and
+   `startBotApiServer()` smoke (`--no-prompt`, `TELEGRAM_BOT_API_BINARY` unset),
+   and runs Alpine/musl smoke for Linux targets.
+3. **`stage` (`ubuntu-24.04`, `npm@11.19.0`, OIDC):**
+   - Assembles the four platform packages from `native-*` artifacts and verifies
+     versions and tarball hashes.
+   - For each package, checks the npm registry, distinguishing confirmed-absent
+     (HTTP 404) from already-live (HTTP 200) and registry/network errors:
+     - If **absent**, runs `npm stage publish <tarball> --access public --provenance --tag <latest|build> --json` and validates the receipt's stage ID, integrity, and shasum.
+     - If **already live**, compares `dist.integrity` against the assembled
+       tarball and skips only when bytes match (failing if they differ).
+     - On a **pending-stage conflict**, fails cleanly with a message naming the
+       package and run for maintainer review in npmjs.com Staged Packages.
+   - Always writes a Markdown summary table to `$GITHUB_STEP_SUMMARY` preserving
+     every succeeded stage ID and tarball SHA-512 integrity even if a later
+     package fails.
+   - Once all four packages are staged or verified live with matching integrity,
+     creates (or resumes) draft GitHub Release `binaries-v<version>` containing
+     the exact raw binaries, `SHA256SUMS`, and `LICENSES.tar.gz`. It refuses to
+     overwrite a conflicting draft or modify an already-published release.
 
-   Builds produce four native artifacts supplying four platform packages.
-   Native builds, downloads, and packaging stay in CI.
-2. Preview, then dispatch staging with the successful build run ID:
+Maintainer approval steps:
 
-   ```sh
-   npm run release -- stage-binaries <build-run-id> --dry-run
-   npm run release -- stage-binaries <build-run-id>
-   ```
+1. Open the `build-binaries.yml` workflow summary and verify the commit SHA,
+   package versions, stage IDs, and tarball SHA-512 integrities.
+2. Approve all four binary stages with npm 2FA in npmjs.com **Staged Packages**
+   (batch approval) or via `npm stage approve <stage-id>`.
+3. Once all four packages are live on npm, review and publish the draft GitHub
+   Release `binaries-v<version>`.
 
-   Approve the `release` environment job in GitHub. CI verifies the source
-   repository, workflow, successful non-PR run, and exact commit. It downloads
-   the native artifacts, assembles packages, and saves the exact tarballs and
-   release assets **before** calling `npm stage publish` with OIDC/provenance.
-   No npm package becomes public at this point.
-3. Find the staging run and review its summary and small manifest:
+## Releasing the launcher (`publish-launcher.yml`)
 
-   ```sh
-   gh run list --workflow publish-binaries.yml --limit 5
-   gh run watch <staging-run-id> --exit-status
-   npm run release -- review binaries <staging-run-id>
-   ```
+`publish-launcher.yml` runs on `ubuntu-24.04` only (zero Blacksmith usage) and
+is guarded with `if: github.ref == 'refs/heads/main'`:
 
-   The manifest records the commit, build run, versions, tags, stage IDs, and
-   tarball SHA-512/SHA-1 hashes. Metadata is saved even after partial staging.
-4. For each of the **four platform packages first**, inspect and approve its
-   explicitly selected stage ID:
+- **Automatic trigger:** pushing to `main` touching `packages/launcher/**`.
+- **Manual trigger:** `workflow_dispatch` on `main`, with an optional
+  `dry_run` boolean (default `false`).
 
-   ```sh
-   npm stage view <stage-id>
-   npm run release -- approve binaries <staging-run-id> <stage-id> --dry-run
-   npm run release -- approve binaries <staging-run-id> <stage-id>
-   ```
+Pipeline behavior:
 
-   npm handles browser/OTP 2FA in your terminal. The task checks the stage's
-   package name, version, tag, and checksum against the saved manifest. It uses
-   the recorded stage ID when available. It never calls `npm stage download`.
-   Approval promotes the payload npm already holds.
-5. Repeat approval for `@deerdaily/bot-api-binaries` **last**. The task refuses
-   until all four exact platform versions are public with matching integrity.
-   Registry propagation can lag; wait and retry a metadata check if necessary.
-6. Dispatch finalization and approve its GitHub environment job:
+1. Runs `npm ci --ignore-scripts`, `npm run verify`, `npm run versions`,
+   `npm run check-package`, `node scripts/deno-launcher-test.ts`, and
+   `npm run build:launcher`.
+2. Packs `@deerdaily/bot-api` and checks its status on npm:
+   - **Already live:** exits cleanly (`0`) as a no-op with a summary note (so
+     test/doc changes under `packages/launcher/**` without a version bump never
+     fail `main`).
+   - **Absent, pinned binaries not yet live:** exits cleanly (`0`) with a
+     summary note listing the missing binary packages — approve the binaries on
+     npm first, then re-run `publish-launcher.yml`.
+   - **Absent, all 4 pinned binaries live:** stages `@deerdaily/bot-api` via
+     `npm stage publish --access public --provenance --tag <latest|build>`
+     (unless `dry_run=true`) and writes the stage ID and tarball SHA-512
+     integrity to `$GITHUB_STEP_SUMMARY`.
+   - **Pending-stage conflict:** fails cleanly naming the package and run for
+     maintainer review in npmjs.com Staged Packages.
 
-   ```sh
-   npm run release -- finalize-binaries <staging-run-id>
-   ```
+Maintainer approval steps:
 
-   CI restores the exact saved bundle, verifies all five public npm
-   integrities, and creates `binaries-v<version>` at the original commit. The
-   GitHub Release includes raw servers, `SHA256SUMS`, and `LICENSES.tar.gz`. It
-   stays a draft until asset uploads finish. A staging run never creates a final
-   release.
+1. Open the `publish-launcher.yml` workflow summary and verify the stage ID and
+   tarball SHA-512 integrity.
+2. Approve the staged `@deerdaily/bot-api` package with npm 2FA on npmjs.com
+   **Staged Packages** or via `npm stage approve <stage-id>`.
+3. After the first functional release is live, remove pending-publication notes
+   from both READMEs and optionally deprecate the old `0.0.0-bootstrap.0`
+   skeletons.
 
-For a rehearsal in CI, manually dispatch the workflow with `dry_run=true` and
-`expected_sha` set to the reviewed full commit SHA. All release dispatches carry
-this SHA; jobs reject a run whose recorded commit differs from it. This catches
-`main` moving between local preflight and dispatch. Later changes to `main` do
-not change or cancel an already dispatched run. The local task supplies the SHA
-automatically. A rehearsal prepares/checks packages remotely but never stages,
-approves, or publishes. Local `--dry-run` does not dispatch even that rehearsal.
+## Recovery and conflict handling
 
-### Recovery and retention
-
-Release bundles are retained for 30 days, metadata for 90 days, subject to
-GitHub's repository limits. Native build artifacts currently last 14 days.
-Finish the release while the exact bundle is available; inspect/archive it
-remotely if a longer delay is needed. Do not rebuild occupied versions.
-
-After a partial staging failure, use the saved run and attempt:
-
-```sh
-npm run release -- retry-binaries <staging-run-id> [attempt]
-```
-
-This downloads the prior bundle **in CI** and preserves its bytes and known
-stage IDs. It skips already-public versions only when their integrity matches.
-Use the new retry run's metadata for subsequent approvals/finalization. Do not
-use GitHub's generic rerun button for staging: use the retry command. Artifact
-names contain the run attempt; CLI commands default to attempt `1`.
-
-If npm accepted a stage but its receipt was lost, CI cannot list stages using
-OIDC. Run `npm stage list <package>` locally and inspect the candidate with
-`npm stage view <id>`. The approval task accepts a recovered ID only if its
-identity and checksum match the saved manifest. Approve it, then retry the
-remaining staging. An occupied version with different bytes requires a new
-version, not an overwrite or automatic rejection of another stage. If no saved
-metadata/bundle survived, stop and recover the original CI artifacts before
-continuing; do not guess which payload to approve.
-
-If finalization fails after npm approval, dispatch `finalize-binaries` again
-against the same staging run/attempt. It resumes draft asset uploads; an already
-public GitHub Release must have matching asset digests. Missing/expired
-artifacts or a different commit are errors, not permission to rebuild under that
-version.
-
-When all four native jobs passed but packaging/smoke code needed changes, reuse
-the prior CI artifacts:
-
-```sh
-gh workflow run build-binaries.yml --ref main -f native_run_id=<previous-build-run-id>
-```
-
-The reuse verifier checks the source pin, native scripts, job recipe,
-repository, and successful native jobs, then repeats packaging and smoke tests
-on the new commit. Changed native inputs require a fresh build.
-
-## Publish the launcher
-
-1. After the pinned binary packages are public and the GitHub Release is
-   finalized, merge any reviewed launcher changes into `main`, check out that
-   commit, and wait for ordinary CI. Keep `main` at this commit until staging
-   and approval finish:
-
-   ```sh
-   npm run release -- stage-launcher --dry-run
-   npm run release -- stage-launcher
-   ```
-
-   Approve the GitHub environment job. CI runs `verify` and `versions`,
-   generates and archives the Node launcher, verifies that all five pinned
-   binary packages are public on npm, and stages npm through OIDC. TypeScript
-   conversion never rebuilds the server.
-2. Review and approve the npm launcher:
-
-   ```sh
-   npm run release -- review launcher <launcher-staging-run-id>
-   npm run release -- approve launcher <launcher-staging-run-id> <stage-id>
-   ```
-
-3. Verify the exact version on npm. Remove pending-publication notes only after
-   the functional packages are available. Optionally deprecate only the old
-   `0.0.0-bootstrap.0` skeletons after real releases are live.
-
-Use `retry-launcher <staging-run-id> [attempt]` to resume npm staging with the
-saved tarball. A launcher-only fix reuses the pinned public binary version and
-needs no native build.
+- **Pending-stage conflict:** If npm already holds an unapproved stage for a
+  version, inspect it in npmjs.com **Staged Packages** (or `npm stage list` /
+  `npm stage view <id>`). Compare its integrity against the workflow summary:
+  approve it if it matches the intended build, or reject it before retrying. Do
+  not reuse a version for different published bytes; bump to `-build.N` (or a
+  new launcher patch) instead.
+- **Partial binary staging:** Check the workflow summary (`$GITHUB_STEP_SUMMARY`)
+  for any packages that already succeeded before the failure. Their stage IDs
+  and SHA-512 integrities are preserved in the summary even on failure.
+- **Draft release conflicts:** `stage-binaries.ts` never overwrites an existing
+  draft with a different commit or different asset SHA-256 digests, and never
+  modifies an already-published GitHub Release.
 
 ## Build environment and verification
 
@@ -256,21 +212,18 @@ targets 15+ on Apple Silicon using `blacksmith-6vcpu-macos-15` for native builds
 and smoke tests (ordinary CI uses `macos-15`), with static OpenSSL (pinned
 source release, system CA paths) and Homebrew zlib, system libraries, and ad-hoc
 code signing. The build rejects linker warnings about dependencies built for a
-newer macOS than the deployment target. Supporting an older macOS requires
-rebuilding compatible dependencies and testing on that OS, not just lowering the
-deployment flag. Windows uses `blacksmith-8vcpu-windows-2025` for native builds
-with MSVC and vcpkg static dependencies. Ordinary CI and Linux/Windows smoke
-tests remain on GitHub-hosted runners. The upstream source and submodule commits
-are pinned.
+newer macOS than the deployment target. Windows uses
+`blacksmith-8vcpu-windows-2025` for native builds with MSVC and vcpkg static
+dependencies. Ordinary CI and Linux/Windows smoke tests remain on GitHub-hosted
+runners. The upstream source and submodule commits are pinned.
+
 Runner images, distribution package revisions, Homebrew, and the runner's vcpkg
 baseline can evolve; these are repeatable CI recipes, not a claim of
-byte-for-byte reproducibility. Save build logs, package versions, and artifacts
-with each release. Use a rebuild version if those environments change the
-shipped bytes.
+byte-for-byte reproducibility. Use a rebuild version (`-build.N`) if those
+environments change the shipped bytes.
 
-Smoke tests require exit code zero and upstream help text on its original output
-stream (upstream's logging may write help to stderr). The HTTP smoke always
-verifies the server's expected JSON 404 response, then checks that shutdown
-releases its listener. Port collisions retry with a fresh port. With credentials
-it also requests the dummy getMe endpoint. No live Telegram credentials are
-required for normal CI.
+Smoke tests verify exit code zero, upstream help text on its original output
+stream, the server's HTTP `404` JSON response (`{ ok: false, error_code: 404 }`),
+listener release after `stop()`, Deno `npm:` CLI and `startBotApiServer()`
+execution with `--no-prompt` and `TELEGRAM_BOT_API_BINARY` unset, and Alpine
+Node installation for Linux targets.

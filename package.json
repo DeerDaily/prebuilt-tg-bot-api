@@ -12,8 +12,7 @@
     "verify": "npm run check && npm test",
     "dev": "node packages/launcher/cli.ts",
     "versions": "node scripts/check-versions.ts",
-    "check-package": "node scripts/check-package.ts",
-    "release": "node scripts/release-control.ts"
+    "check-package": "node scripts/check-package.ts"
   },
   "devDependencies": {
     "@types/node": "^24.10.0",

@@ -31,6 +31,13 @@ const tsc = fileURLToPath(
 execFileSync(process.execPath, [tsc, "-p", "tsconfig.build.json"], {
   stdio: "inherit",
 });
+// TypeScript's rewriteRelativeImportExtensions rewrites JS emit but leaves
+// relative .ts specifiers in declaration files.
+const entryDeclaration = await readFile("dist/npm-launcher/mod.d.ts", "utf8");
+await writeFile(
+  "dist/npm-launcher/mod.d.ts",
+  entryDeclaration.replace(/(\bfrom\s+["']\.\/[^"']+)\.ts(["'])/g, "$1.js$2"),
+);
 await chmod("dist/npm-launcher/cli.js", 0o755);
 for (const file of ["README.md", "LICENSE"]) {
   await copyFile(`packages/launcher/${file}`, `dist/npm-launcher/${file}`);

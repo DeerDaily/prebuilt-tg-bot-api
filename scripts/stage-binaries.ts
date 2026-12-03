@@ -7,6 +7,7 @@ import { command, isMain } from "./command.ts";
 import {
   assertMainReleaseContext,
   binaryPackageNames,
+  createDeterministicTarGz,
   distTagFor,
   formatStageSummary,
   type GitHubRelease,
@@ -135,13 +136,24 @@ async function main(): Promise<void> {
   };
 
   await assemble({ includeLauncher: false });
-  await command("tar", [
-    "-czf",
+  const licenseFiles: Record<string, Uint8Array> = {};
+  for (
+    const entry of await readdir("dist/release/LICENSES", {
+      withFileTypes: true,
+    })
+  ) {
+    assert.ok(
+      entry.isFile(),
+      `Unexpected directory in dist/release/LICENSES: ${entry.name}`,
+    );
+    licenseFiles[entry.name] = await readFile(
+      `dist/release/LICENSES/${entry.name}`,
+    );
+  }
+  await writeFile(
     "dist/release/LICENSES.tar.gz",
-    "-C",
-    "dist/release",
-    "LICENSES",
-  ]);
+    createDeterministicTarGz("LICENSES", licenseFiles),
+  );
   await rm("dist/release/LICENSES", { recursive: true, force: true });
 
   const assets: Record<string, string> = {};

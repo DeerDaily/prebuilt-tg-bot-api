@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import process from "node:process";
+import { gzipSync } from "node:zlib";
 import { targets } from "./targets.ts";
 import { binaryVersionPattern } from "./versions.ts";
 
@@ -330,6 +331,77 @@ export function planDraftRelease(
   }
   const missingAssets = expectedNames.filter((name) => !present.has(name));
   return { action: "reuse-draft", missingAssets };
+}
+
+function writeTarHeader(
+  name: string,
+  size: number,
+  typeflag: "0" | "5",
+): Uint8Array {
+  const nameBytes = new TextEncoder().encode(name);
+  assert.ok(
+    nameBytes.length > 0 && nameBytes.length <= 100,
+    `Tar entry name must be 1..100 UTF-8 bytes: ${name}`,
+  );
+  const header = new Uint8Array(512);
+  const writeAscii = (offset: number, value: string) => {
+    for (let i = 0; i < value.length; i++) {
+      header[offset + i] = value.charCodeAt(i);
+    }
+  };
+  header.set(nameBytes, 0);
+  writeAscii(100, typeflag === "5" ? "0000755\0" : "0000644\0");
+  writeAscii(108, "0000000\0");
+  writeAscii(116, "0000000\0");
+  writeAscii(124, `${size.toString(8).padStart(11, "0")}\0`);
+  writeAscii(136, "00000000000\0");
+  writeAscii(148, "        ");
+  writeAscii(156, typeflag);
+  writeAscii(257, "ustar\0");
+  writeAscii(263, "00");
+  let checksum = 0;
+  for (const byte of header) checksum += byte;
+  writeAscii(148, `${checksum.toString(8).padStart(6, "0")}\0 `);
+  return header;
+}
+
+/**
+ * Create a byte-for-byte deterministic POSIX ustar .tar.gz archive from flat
+ * entries so retries on the same commit always produce the same SHA-256 digest.
+ */
+export function createDeterministicTarGz(
+  directoryName: string,
+  files: Record<string, Uint8Array>,
+): Uint8Array {
+  assert.match(directoryName, /^[a-zA-Z0-9._-]+$/);
+  const chunks: Uint8Array[] = [writeTarHeader(`${directoryName}/`, 0, "5")];
+  for (const filename of Object.keys(files).sort()) {
+    assert.match(filename, /^[a-zA-Z0-9._-]+$/);
+    const data = files[filename];
+    chunks.push(writeTarHeader(`${directoryName}/${filename}`, data.byteLength, "0"));
+    chunks.push(data);
+    const remainder = data.byteLength % 512;
+    if (remainder !== 0) {
+      chunks.push(new Uint8Array(512 - remainder));
+    }
+  }
+  chunks.push(new Uint8Array(1024));
+  const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+  const tar = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    tar.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  const gz = new Uint8Array(gzipSync(tar));
+  // Normalize gzip header mtime (bytes 4..7) and OS byte (byte 9 = Unix) for
+  // cross-run and cross-OS determinism.
+  gz[4] = 0;
+  gz[5] = 0;
+  gz[6] = 0;
+  gz[7] = 0;
+  gz[9] = 3;
+  return gz;
 }
 
 export function assertMainReleaseContext(dryRun: boolean): {

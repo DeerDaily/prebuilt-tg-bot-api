@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { command } from "./command.ts";
 import {
   assertPublishedIntegrity,
   binaryPackageNames,
   checkPinnedBinariesLive,
+  createDeterministicTarGz,
   distTagFor,
   formatStageSummary,
   type GitHubRelease,
@@ -295,4 +300,33 @@ test("planDraftRelease creates missing drafts, reuses matching drafts, and refus
       ),
     /unexpected asset/,
   );
+});
+
+test("createDeterministicTarGz produces identical bytes across calls and extracts cleanly", async () => {
+  const first = createDeterministicTarGz("LICENSES", {
+    "b.txt": new TextEncoder().encode("second file\n"),
+    "a.txt": new TextEncoder().encode("first file\n"),
+  });
+  const second = createDeterministicTarGz("LICENSES", {
+    "a.txt": new TextEncoder().encode("first file\n"),
+    "b.txt": new TextEncoder().encode("second file\n"),
+  });
+  assert.deepEqual(first, second);
+
+  const root = await mkdtemp(join(tmpdir(), "bot-api-tar-test-"));
+  try {
+    const archive = join(root, "LICENSES.tar.gz");
+    await writeFile(archive, first);
+    await command("tar", ["-xzf", archive, "-C", root]);
+    assert.equal(
+      await readFile(join(root, "LICENSES", "a.txt"), "utf8"),
+      "first file\n",
+    );
+    assert.equal(
+      await readFile(join(root, "LICENSES", "b.txt"), "utf8"),
+      "second file\n",
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

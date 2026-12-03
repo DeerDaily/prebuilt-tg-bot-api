@@ -1,0 +1,423 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import {
+  chmod,
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { createServer as createNetServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import process from "node:process";
+import { pathToFileURL } from "node:url";
+import { targetFor } from "../packages/launcher/src/binary.ts";
+import type { PackedPackage } from "./assemble.ts";
+import { command } from "./command.ts";
+import { testRegistry } from "./registry.ts";
+import { binaryName, targets } from "./targets.ts";
+
+interface ProcessResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+function runDeno(
+  args: string[],
+  options: {
+    cwd: string;
+    denoDir: string;
+    binaryOverride?: string;
+    extraEnv?: Record<string, string>;
+  },
+): Promise<ProcessResult> {
+  return new Promise((resolvePromise, reject) => {
+    const env: Record<string, string> = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (value !== undefined) env[key] = value;
+    }
+    env.DENO_DIR = options.denoDir;
+    if (options.binaryOverride !== undefined) {
+      env.TELEGRAM_BOT_API_BINARY = options.binaryOverride;
+    } else {
+      delete env.TELEGRAM_BOT_API_BINARY;
+    }
+    if (options.extraEnv) Object.assign(env, options.extraEnv);
+    const child = spawn("deno", args, {
+      cwd: options.cwd,
+      env,
+      shell: false,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => stdout += chunk);
+    child.stderr.on("data", (chunk: string) => stderr += chunk);
+    child.once("error", reject);
+    child.once("close", (code, signal) => {
+      resolvePromise({ code: code ?? (signal ? 1 : 0), stdout, stderr });
+    });
+  });
+}
+
+async function unusedPort(): Promise<number> {
+  const listener = createNetServer();
+  listener.listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  const address = listener.address();
+  if (!address || typeof address === "string") {
+    throw new Error("Expected TCP address");
+  }
+  const { port } = address;
+  await new Promise<void>((resolvePromise, reject) =>
+    listener.close((error) => error ? reject(error) : resolvePromise())
+  );
+  return port;
+}
+
+const root = await mkdtemp(join(tmpdir(), "bot-api-deno-ci-"));
+try {
+  const cliJs = resolve("dist/npm-launcher/cli.js");
+  const apiJsUrl = pathToFileURL(resolve("dist/npm-launcher/src/api.js")).href;
+  const processJsUrl = pathToFileURL(
+    resolve("dist/npm-launcher/src/process.js"),
+  ).href;
+  const fixtureServer = resolve("packages/launcher/fixtures/server.ts");
+  const denoDirFixture = join(root, "deno-dir-fixture");
+  const fixtureCwd = join(root, "fixture-cwd");
+  await mkdir(fixtureCwd, { recursive: true });
+
+  // 1. Built CLI with minimal documented Deno CLI permissions (no --allow-net).
+  const passthroughArgs = [
+    "",
+    "two words",
+    "--unknown",
+    "$(not-a-command)",
+    "日本語",
+  ];
+  const cliResult = await runDeno(
+    [
+      "run",
+      "--no-prompt",
+      "--allow-read",
+      "--allow-env",
+      "--allow-run",
+      cliJs,
+      "-e",
+      'console.log(JSON.stringify({args:process.argv.slice(1),env:process.env.BOT_API_TEST_VALUE}));console.error("stderr-marker");process.exit(29)',
+      "--",
+      ...passthroughArgs,
+    ],
+    {
+      cwd: fixtureCwd,
+      denoDir: denoDirFixture,
+      binaryOverride: process.execPath,
+      extraEnv: { BOT_API_TEST_VALUE: "inherited" },
+    },
+  );
+  assert.equal(cliResult.code, 29, cliResult.stdout + cliResult.stderr);
+  assert.deepEqual(JSON.parse(cliResult.stdout), {
+    args: passthroughArgs,
+    env: "inherited",
+  });
+  assert.equal(cliResult.stderr.trim(), "stderr-marker");
+
+  // 2. Built API with fixture server and minimal documented Deno API permissions.
+  const apiPort = await unusedPort();
+  const builtApiScript = join(fixtureCwd, "built-api.ts");
+  await writeFile(
+    builtApiScript,
+    [
+      `import { createServer } from ${JSON.stringify(apiJsUrl)};`,
+      `import { spawnServer } from ${JSON.stringify(processJsUrl)};`,
+      `const port = ${apiPort};`,
+      `const server = createServer(`,
+      `  { apiId: 123, apiHash: "test", port, readyTimeoutMs: 5000, stopTimeoutMs: 200 },`,
+      `  (flags) => spawnServer([${JSON.stringify(fixtureServer)}, ...flags]),`,
+      `);`,
+      `try {`,
+      `  await server.ready();`,
+      `  if (!server.pid || server.pid <= 0) throw new Error("Missing server pid");`,
+      `  console.log("built-api-ok");`,
+      `} finally {`,
+      `  await server.stop();`,
+      `}`,
+      "",
+    ].join("\n"),
+  );
+  const builtApiResult = await runDeno(
+    [
+      "run",
+      "--no-prompt",
+      "--allow-read",
+      "--allow-env",
+      "--allow-run",
+      `--allow-net=127.0.0.1:${apiPort}`,
+      builtApiScript,
+    ],
+    {
+      cwd: fixtureCwd,
+      denoDir: denoDirFixture,
+      binaryOverride: process.execPath,
+    },
+  );
+  assert.equal(
+    builtApiResult.code,
+    0,
+    builtApiResult.stdout + builtApiResult.stderr,
+  );
+  assert.equal(builtApiResult.stdout.trim(), "built-api-ok");
+
+  // Confirm API readiness genuinely requires --allow-net (unlike CLI).
+  const apiNoNetPort = await unusedPort();
+  const builtApiNoNetScript = join(fixtureCwd, "built-api-no-net.ts");
+  await writeFile(
+    builtApiNoNetScript,
+    [
+      `import { createServer } from ${JSON.stringify(apiJsUrl)};`,
+      `import { spawnServer } from ${JSON.stringify(processJsUrl)};`,
+      `const server = createServer(`,
+      `  { apiId: 123, apiHash: "test", port: ${apiNoNetPort}, readyTimeoutMs: 250, stopTimeoutMs: 200 },`,
+      `  (flags) => spawnServer([${JSON.stringify(fixtureServer)}, ...flags]),`,
+      `);`,
+      `try {`,
+      `  await server.ready();`,
+      `} finally {`,
+      `  await server.stop();`,
+      `}`,
+      "",
+    ].join("\n"),
+  );
+  const builtApiNoNet = await runDeno(
+    [
+      "run",
+      "--no-prompt",
+      "--allow-read",
+      "--allow-env",
+      "--allow-run",
+      builtApiNoNetScript,
+    ],
+    {
+      cwd: fixtureCwd,
+      denoDir: denoDirFixture,
+      binaryOverride: process.execPath,
+    },
+  );
+  assert.notEqual(
+    builtApiNoNet.code,
+    0,
+    "API readiness must not succeed without --allow-net",
+  );
+
+  // 3. Real npm:@deerdaily/bot-api resolution via loopback registry with
+  //    fresh consumer dir, fresh DENO_DIR, TELEGRAM_BOT_API_BINARY unset,
+  //    and documented minimal --no-prompt permission flags.
+  const tarballs = join(root, "tarballs");
+  await mkdir(tarballs);
+  const packages: PackedPackage[] = [];
+  const hostTarget = targetFor(process.platform, process.arch);
+
+  for (const target of targets) {
+    const stage = join(root, `pkg-${target}`);
+    await mkdir(join(stage, "bin"), { recursive: true });
+    await copyFile(
+      `packages/binaries/${target}/package.json`,
+      join(stage, "package.json"),
+    );
+    const binPath = join(stage, "bin", binaryName(target));
+    if (target === "win32-x64") {
+      if (process.platform === "win32") {
+        const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
+        await copyFile(
+          join(systemRoot, "System32", "hostname.exe"),
+          binPath,
+        );
+      } else {
+        await writeFile(binPath, "stub-win32-binary");
+      }
+    } else {
+      await writeFile(
+        binPath,
+        [
+          "#!/bin/sh",
+          'if [ "$1" = "--help" ]; then',
+          '  echo "Telegram Bot API server fixture"',
+          '  echo "  --api-id <arg>"',
+          "  exit 0",
+          "fi",
+          `exec ${JSON.stringify(process.execPath)} ${
+            JSON.stringify(fixtureServer)
+          } "$@"`,
+          "",
+        ].join("\n"),
+      );
+      if (process.platform !== "win32") {
+        await chmod(binPath, 0o755);
+      }
+    }
+    const manifest = JSON.parse(
+      await readFile(join(stage, "package.json"), "utf8"),
+    );
+    const [info] = JSON.parse(
+      await command("npm", [
+        "pack",
+        "--ignore-scripts",
+        "--json",
+        "--pack-destination",
+        tarballs,
+      ], { cwd: stage }),
+    );
+    packages.push({
+      name: manifest.name,
+      version: manifest.version,
+      manifest,
+      filename: info.filename,
+      integrity: info.integrity,
+    });
+  }
+
+  const launcherManifest = JSON.parse(
+    await readFile("dist/npm-launcher/package.json", "utf8"),
+  );
+  const [launcherInfo] = JSON.parse(
+    await command("npm", [
+      "pack",
+      "--ignore-scripts",
+      "--json",
+      "--pack-destination",
+      tarballs,
+    ], { cwd: resolve("dist/npm-launcher") }),
+  );
+  packages.push({
+    name: launcherManifest.name,
+    version: launcherManifest.version,
+    manifest: launcherManifest,
+    filename: launcherInfo.filename,
+    integrity: launcherInfo.integrity,
+  });
+
+  const downloaded = new Set<string>();
+  const registry = await testRegistry(
+    packages,
+    tarballs,
+    (name) => downloaded.add(name),
+  );
+  try {
+    const consumer = join(root, "consumer");
+    const denoDir = join(root, "deno-dir-npm");
+    await mkdir(consumer);
+    await writeFile(
+      join(consumer, ".npmrc"),
+      `@deerdaily:registry=http://127.0.0.1:${registry.port}/\n`,
+    );
+
+    // Documented CLI command with TELEGRAM_BOT_API_BINARY unset and --no-prompt.
+    const npmCli = await runDeno(
+      [
+        "run",
+        "--no-prompt",
+        "--allow-read",
+        "--allow-env",
+        "--allow-run",
+        `npm:@deerdaily/bot-api@${launcherManifest.version}`,
+        ...(process.platform === "win32" ? [] : ["--help"]),
+      ],
+      { cwd: consumer, denoDir },
+    );
+    assert.equal(npmCli.code, 0, npmCli.stdout + npmCli.stderr);
+    if (process.platform === "win32") {
+      assert.ok(npmCli.stdout.trim().length > 0, "Expected hostname output");
+    } else {
+      assert.match(npmCli.stdout, /Telegram Bot API server fixture/);
+      assert.match(npmCli.stdout, /--api-id/);
+    }
+    assert.deepEqual(
+      downloaded,
+      new Set(["@deerdaily/bot-api", `@deerdaily/bot-api-${hostTarget}`]),
+      "Deno should download only the launcher and matching platform package",
+    );
+
+    // Documented programmatic API via npm: specifier with --no-prompt.
+    const npmApiScript = join(consumer, "npm-api.ts");
+    if (process.platform === "win32") {
+      // On Windows CI (no native Bot API binary), verify npm: import & types.
+      await writeFile(
+        npmApiScript,
+        [
+          `import { startBotApiServer } from "npm:@deerdaily/bot-api@${launcherManifest.version}";`,
+          `if (typeof startBotApiServer !== "function") throw new Error("Expected startBotApiServer");`,
+          `console.log("npm-api-import-ok");`,
+          "",
+        ].join("\n"),
+      );
+      const npmApi = await runDeno(
+        [
+          "run",
+          "--no-prompt",
+          "--allow-read",
+          "--allow-env",
+          "--allow-run",
+          "--allow-net=127.0.0.1",
+          npmApiScript,
+        ],
+        { cwd: consumer, denoDir },
+      );
+      assert.equal(npmApi.code, 0, npmApi.stdout + npmApi.stderr);
+      assert.equal(npmApi.stdout.trim(), "npm-api-import-ok");
+    } else {
+      const npmApiPort = await unusedPort();
+      await writeFile(
+        npmApiScript,
+        [
+          `import { startBotApiServer } from "npm:@deerdaily/bot-api@${launcherManifest.version}";`,
+          `const server = startBotApiServer({`,
+          `  apiId: 123,`,
+          `  apiHash: "test",`,
+          `  port: ${npmApiPort},`,
+          `  readyTimeoutMs: 5000,`,
+          `  stopTimeoutMs: 200,`,
+          `});`,
+          `try {`,
+          `  await server.ready();`,
+          `  if (!server.pid || server.pid <= 0) throw new Error("Missing server pid");`,
+          `  console.log("npm-api-ok");`,
+          `} finally {`,
+          `  await server.stop();`,
+          `}`,
+          "",
+        ].join("\n"),
+      );
+      const npmApi = await runDeno(
+        [
+          "run",
+          "--no-prompt",
+          "--allow-read",
+          "--allow-env",
+          "--allow-run",
+          `--allow-net=127.0.0.1:${npmApiPort}`,
+          npmApiScript,
+        ],
+        { cwd: consumer, denoDir },
+      );
+      assert.equal(npmApi.code, 0, npmApi.stdout + npmApi.stderr);
+      assert.equal(npmApi.stdout.trim(), "npm-api-ok");
+    }
+
+    console.log(
+      `Validated Deno CLI, programmatic API, minimal --no-prompt permissions, and npm: package resolution for ${hostTarget}`,
+    );
+  } finally {
+    await registry.shutdown();
+  }
+} finally {
+  await rm(root, { recursive: true, force: true }).catch((error) =>
+    console.warn(`Could not remove ${root}: ${error}`)
+  );
+}

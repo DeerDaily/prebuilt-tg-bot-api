@@ -35,6 +35,8 @@ export function resolveBinaryPath(): string {
     if (!existsSync(binary)) throw new Error(`Missing executable: ${binary}`);
     return binary;
   } catch (cause) {
+    // Preserve Deno permission errors instead of masking them as missing packages.
+    if (cause instanceof Error && cause.name === "NotCapable") throw cause;
     throw new Error(
       `Cannot resolve ${name}. Install optional dependencies (do not use --omit=optional), or set TELEGRAM_BOT_API_BINARY.`,
       { cause },

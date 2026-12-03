@@ -2,9 +2,9 @@
 
 Run the unmodified
 [official Telegram Bot API server](https://github.com/tdlib/telegram-bot-api)
-with Node.js. The launcher selects a prebuilt native binary for your platform
-and lets you run it from the command line or manage it from TypeScript or
-JavaScript.
+with Node.js or Deno. The launcher selects a prebuilt native binary for your
+platform and lets you run it from the command line or manage it from TypeScript
+or JavaScript.
 
 The first public package release is pending. The registry commands below become
 available after publication.
@@ -15,6 +15,12 @@ With Node 22 or newer:
 
 ```sh
 npx @deerdaily/bot-api --api-id ... --api-hash ... --local
+```
+
+With Deno 2 or newer (`--no-prompt` verified in CI; no `--allow-net` required for the CLI):
+
+```sh
+deno run --allow-read --allow-env --allow-run npm:@deerdaily/bot-api --api-id ... --api-hash ... --local
 ```
 
 Replace `...` with your Telegram API ID and hash. Pass `--help` to see the
@@ -32,10 +38,14 @@ seconds later.
 
 ## Programmatic API
 
-Install `@deerdaily/bot-api` with npm and import from `@deerdaily/bot-api`:
+Install `@deerdaily/bot-api` with npm (or import via `npm:@deerdaily/bot-api`
+in Deno):
 
 ```ts
+// Node.js:
 import { startBotApiServer } from "@deerdaily/bot-api";
+// Deno:
+// import { startBotApiServer } from "npm:@deerdaily/bot-api";
 
 const server = startBotApiServer({
   apiId: 12345,
@@ -54,15 +64,24 @@ try {
 }
 ```
 
+With Deno, `ready()` additionally requires `--allow-net` for the configured
+readiness host/port (verified with `--no-prompt` in CI):
+
+```sh
+deno run --allow-read --allow-env --allow-run --allow-net=127.0.0.1:8081 your-app.ts
+```
+
 The API also accepts `host` (default `127.0.0.1`), `tempDir`, extra `args`,
 `readyTimeoutMs` (30 seconds), and `stopTimeoutMs` (5 seconds). The default port
 is `8081`.
 
-`ready()` checks TCP acceptance, not Telegram authentication or application
-health; an already occupied port can satisfy that check. Avoid overriding host
-or port through `args`, since readiness uses the named options. `stop()` is
-idempotent and escalates to SIGKILL; on Windows it terminates immediately. A
-readiness timeout leaves shutdown to the caller; always use `finally`.
+`ready()` sends `GET http://<host>:<port>/` until the server returns Bot API's
+expected HTTP `404` JSON response (`{ ok: false, error_code: 404 }`), rejecting
+unrelated HTTP servers and silent TCP listeners. It does not check Telegram
+authentication or upstream connectivity. Avoid overriding host or port through
+`args`, since readiness uses the named options. `stop()` is idempotent and
+escalates to SIGKILL; on Windows it terminates immediately. A readiness timeout
+leaves shutdown to the caller; always use `finally`.
 
 The API does not install signal handlers, so your application keeps its own
 SIGINT/SIGTERM behavior. Call `stop()` from your shutdown path. If your
@@ -87,9 +106,8 @@ optional dependencies enabled when installing.
 
 Linux servers use fully static musl builds even on glibc hosts, avoiding a
 minimum glibc version for the server. DNS behavior and memory/performance
-characteristics can differ from glibc. The Node.js runtime still has its own OS
-requirements. OpenSSL and zlib are static on macOS and Windows; system OS
-libraries remain necessary.
+characteristics can differ from glibc. The Node.js or Deno runtime still has its own OS requirements. OpenSSL and zlib
+are static on macOS and Windows; system OS libraries remain necessary.
 
 The launcher uses the package manager's cache, with no install scripts, custom
 downloader, or persistent binary cache of its own.

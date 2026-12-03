@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
-import { createServer as createNetServer } from "node:net";
+import {
+  createServer as createHttpServer,
+  type Server as HttpServer,
+  type ServerResponse,
+} from "node:http";
+import { createServer as createNetServer, type Server as NetServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -339,9 +344,178 @@ test("ready rejects early child exit", async () => {
 test("readiness timeout leaves stop available", async () => {
   const server = await mockServer(["--never-listen"], 100);
   try {
-    await assert.rejects(server.ready(), /did not listen/);
+    await assert.rejects(server.ready(), /did not respond/);
   } finally {
     await server.stop();
+  }
+});
+
+async function closeHttpServer(server: HttpServer): Promise<void> {
+  const closed = new Promise<void>((resolve, reject) =>
+    server.close((error) => error ? reject(error) : resolve())
+  );
+  server.closeAllConnections();
+  await closed;
+}
+
+async function closeNetServer(
+  server: NetServer,
+  sockets: Set<Socket>,
+): Promise<void> {
+  for (const socket of sockets) socket.destroy();
+  await new Promise<void>((resolve, reject) =>
+    server.close((error) => error ? reject(error) : resolve())
+  );
+}
+
+test("ready resolves for expected Bot API 404 JSON response", async () => {
+  const httpServer = createHttpServer((_req, res) => {
+    res.writeHead(404, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: false, error_code: 404 }));
+  });
+  httpServer.listen(0, "127.0.0.1");
+  await once(httpServer, "listening");
+  const address = httpServer.address();
+  if (!address || typeof address === "string") {
+    throw new Error("Expected TCP address");
+  }
+  let finish!: (code: number) => void;
+  const exited = new Promise<number>((resolve) => finish = resolve);
+  const server = createServer(
+    { apiId: 1, apiHash: "test", port: address.port, readyTimeoutMs: 1000 },
+    () => ({
+      child: { pid: 123 },
+      exited,
+      stop: () => {
+        finish(0);
+        return Promise.resolve();
+      },
+    }),
+  );
+  try {
+    await server.ready();
+  } finally {
+    await server.stop();
+    await closeHttpServer(httpServer);
+  }
+});
+
+test("ready rejects an unrelated HTTP server on the port", async () => {
+  for (
+    const responder of [
+      (res: ServerResponse) => {
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.end("ok");
+      },
+      (res: ServerResponse) => {
+        res.writeHead(404, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error_code: 500 }));
+      },
+      (res: ServerResponse) => {
+        res.writeHead(404, { "content-type": "text/plain" });
+        res.end("Not Found");
+      },
+    ]
+  ) {
+    const httpServer = createHttpServer((_req, res) => responder(res));
+    httpServer.listen(0, "127.0.0.1");
+    await once(httpServer, "listening");
+    const address = httpServer.address();
+    if (!address || typeof address === "string") {
+      throw new Error("Expected TCP address");
+    }
+    let finish!: (code: number) => void;
+    const exited = new Promise<number>((resolve) => finish = resolve);
+    const server = createServer(
+      { apiId: 1, apiHash: "test", port: address.port, readyTimeoutMs: 150 },
+      () => ({
+        child: { pid: 123 },
+        exited,
+        stop: () => {
+          finish(0);
+          return Promise.resolve();
+        },
+      }),
+    );
+    try {
+      await assert.rejects(server.ready(), /did not respond/);
+    } finally {
+      await server.stop();
+      await closeHttpServer(httpServer);
+    }
+  }
+});
+
+test("ready rejects a TCP listener that accepts without replying", async () => {
+  const sockets = new Set<Socket>();
+  const tcpServer = createNetServer((socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+  });
+  tcpServer.listen(0, "127.0.0.1");
+  await once(tcpServer, "listening");
+  const address = tcpServer.address();
+  if (!address || typeof address === "string") {
+    throw new Error("Expected TCP address");
+  }
+  let finish!: (code: number) => void;
+  const exited = new Promise<number>((resolve) => finish = resolve);
+  const server = createServer(
+    { apiId: 1, apiHash: "test", port: address.port, readyTimeoutMs: 150 },
+    () => ({
+      child: { pid: 123 },
+      exited,
+      stop: () => {
+        finish(0);
+        return Promise.resolve();
+      },
+    }),
+  );
+  try {
+    await assert.rejects(server.ready(), /did not respond/);
+  } finally {
+    await server.stop();
+    await closeNetServer(tcpServer, sockets);
+  }
+});
+
+test("ready fails fast when child exits during an in-flight probe", async () => {
+  const sockets = new Set<Socket>();
+  let finish!: (code: number) => void;
+  const exited = new Promise<number>((resolve) => finish = resolve);
+  const tcpServer = createNetServer((socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+    // Trigger child exit only once the probe has connected and is waiting.
+    setTimeout(() => finish(23), 25);
+  });
+  tcpServer.listen(0, "127.0.0.1");
+  await once(tcpServer, "listening");
+  const address = tcpServer.address();
+  if (!address || typeof address === "string") {
+    throw new Error("Expected TCP address");
+  }
+  const server = createServer(
+    { apiId: 1, apiHash: "test", port: address.port, readyTimeoutMs: 5_000 },
+    () => ({
+      child: { pid: 123 },
+      exited,
+      stop: () => {
+        finish(0);
+        return Promise.resolve();
+      },
+    }),
+  );
+  const started = performance.now();
+  try {
+    await assert.rejects(server.ready(), /code 23/);
+    assert.ok(
+      performance.now() - started < 2_000,
+      "ready() should abort promptly when child exits during probe",
+    );
+  } finally {
+    await server.stop();
+    await closeNetServer(tcpServer, sockets);
   }
 });
 

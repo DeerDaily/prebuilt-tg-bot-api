@@ -54,6 +54,14 @@ jobs:
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
           TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
         run: node scripts/smoke.ts
+      - name: Set up Deno
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.x
+      - name: Test installed npm launcher with Deno
+        env:
+          BOT_API_TEST_TARGET: ${{ matrix.target }}
+        run: node scripts/deno-smoke.ts
       - name: Test Linux server under Alpine with Node
         if: startsWith(matrix.target, 'linux-')
         env:

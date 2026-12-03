@@ -1,4 +1,4 @@
-import { createConnection, isIP } from "node:net";
+import { isIP } from "node:net";
 import {
   type RunningProcess,
   spawnServer,
@@ -17,7 +17,7 @@ export interface BotApiOptions {
   host?: string;
   /** Additional upstream arguments, passed unchanged after the named options. */
   args?: readonly string[];
-  /** Maximum TCP readiness wait, in milliseconds. Default: 30,000. */
+  /** Maximum HTTP readiness wait, in milliseconds. Default: 30,000. */
   readyTimeoutMs?: number;
   /** Grace period before forced termination, in milliseconds. Default: 5,000. */
   stopTimeoutMs?: number;
@@ -27,7 +27,7 @@ export interface BotApiOptions {
 export interface BotApiServer {
   /** Undefined only when the operating system could not start the process. */
   readonly pid: number | undefined;
-  /** Resolves once the configured TCP listener accepts a connection. */
+  /** Resolves once the Bot API server responds to its HTTP readiness probe. */
   ready(): Promise<void>;
   /** Terminates the child, escalating to SIGKILL after the grace period. */
   stop(): Promise<void>;
@@ -51,29 +51,66 @@ export function argumentsFor(options: BotApiOptions): string[] {
   return [...args, ...options.args ?? []];
 }
 
-function probe(
+function formatUrlHost(host: string): string {
+  return isIP(host) === 6 ? `[${host}]` : host;
+}
+
+async function probe(
   host: string,
   port: number,
   signal: AbortSignal,
   timeoutMs: number,
 ): Promise<boolean> {
-  return new Promise((resolve) => {
-    if (signal.aborted) return resolve(false);
-    const socket = createConnection({ host, port });
-    const finish = (ready: boolean) => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", abort);
-      socket.destroy();
-      resolve(ready);
-    };
-    const abort = () => finish(false);
-    signal.addEventListener("abort", abort, { once: true });
-    // Cover DNS/connect as well as an idle socket, and cap each attempt by the
-    // caller's remaining deadline rather than adding a fixed 250ms overrun.
-    const timer = setTimeout(() => finish(false), timeoutMs);
-    socket.once("connect", () => finish(true));
-    socket.once("error", () => finish(false));
-  });
+  if (signal.aborted || timeoutMs <= 0) return false;
+  const attempt = new AbortController();
+  const abort = () => attempt.abort();
+  signal.addEventListener("abort", abort, { once: true });
+  // Cover connect, response headers, and body reads, capped by the caller's
+  // remaining deadline rather than adding a fixed overrun.
+  const timer = setTimeout(abort, timeoutMs);
+  try {
+    const response = await fetch(
+      `http://${formatUrlHost(host)}:${port}/`,
+      {
+        method: "GET",
+        redirect: "manual",
+        signal: attempt.signal,
+      },
+    );
+    if (response.status !== 404 || !response.body) {
+      await response.body?.cancel().catch(() => {});
+      return false;
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > 4096) {
+          await reader.cancel().catch(() => {});
+          return false;
+        }
+        text += decoder.decode(value, { stream: true });
+      }
+      text += decoder.decode();
+    } catch {
+      await reader.cancel().catch(() => {});
+      return false;
+    }
+    const parsed: unknown = JSON.parse(text);
+    if (!parsed || typeof parsed !== "object") return false;
+    const record = parsed as Record<string, unknown>;
+    return record.ok === false && record.error_code === 404;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", abort);
+  }
 }
 
 /** @internal */
@@ -155,14 +192,35 @@ export function createServer(
             if (performance.now() < deadline) return;
             break;
           }
+          if (exitError) throw exitError;
+          if (controller.signal.aborted) {
+            throw new Error("Telegram Bot API stopped before readiness");
+          }
           const delay = Math.min(25, deadline - performance.now());
           if (delay > 0) {
-            await new Promise((resolve) => setTimeout(resolve, delay));
+            await new Promise<void>((resolve) => {
+              const timer = setTimeout(() => {
+                controller.signal.removeEventListener("abort", onAbort);
+                resolve();
+              }, delay);
+              const onAbort = () => {
+                clearTimeout(timer);
+                resolve();
+              };
+              controller.signal.addEventListener("abort", onAbort, {
+                once: true,
+              });
+            });
           }
         }
         if (exitError) throw exitError;
+        if (controller.signal.aborted) {
+          throw new Error("Telegram Bot API stopped before readiness");
+        }
         throw new Error(
-          `Telegram Bot API did not listen on ${host}:${port} within ${timeout}ms`,
+          `Telegram Bot API did not respond on http://${
+            formatUrlHost(host)
+          }:${port}/ within ${timeout}ms`,
         );
       })();
     },

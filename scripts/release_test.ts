@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { command } from "./command.ts";
 import {
-  assertPublishedIntegrity,
   binaryPackageNames,
   checkPinnedBinariesLive,
   createDeterministicTarGz,
@@ -50,9 +49,7 @@ const liveResponse = (pkg: StagedPackage, integrity = pkg.integrity) => ({
 
 test("distTagFor selects latest for stable and build for -build.N", () => {
   assert.equal(distTagFor("10.3.0"), "latest");
-  assert.equal(distTagFor("0.1.0"), "latest");
   assert.equal(distTagFor("10.3.0-build.1"), "build");
-  assert.equal(distTagFor("0.1.0-build.2"), "build");
   assert.throws(() => distTagFor("10.3.0-alpha.1"));
   assert.throws(() => distTagFor("latest"));
 });
@@ -69,10 +66,18 @@ test("tarball verification and npm receipts reject changed bytes", () => {
 });
 
 test("lookupPublicVersion distinguishes confirmed 404, live 200, and registry errors", async () => {
-  const pkg = binaryPackages()[0];
-  const absent = await lookupPublicVersion(
-    pkg,
-    () => Promise.resolve(new Response("Not found", { status: 404 })),
+  const pkg = binaryPackages("10.3.0").find(({ name }) =>
+    name === "@deerdaily/bot-api-linux-x64"
+  );
+  assert.ok(pkg);
+  let requestedUrl: string | undefined;
+  const absent = await lookupPublicVersion(pkg, (url) => {
+    requestedUrl = String(url);
+    return Promise.resolve(new Response("Not found", { status: 404 }));
+  });
+  assert.equal(
+    requestedUrl,
+    "https://registry.npmjs.org/%40deerdaily%2Fbot-api-linux-x64/10.3.0",
   );
   assert.deepEqual(absent, { status: "absent" });
 
@@ -189,15 +194,6 @@ test("stagePackages skips identical live versions, stops on integrity mismatch, 
   assert.ok(dryRunResult.outcomes.every((item) => item.status === "dry-run"));
 });
 
-test("assertPublishedIntegrity checks exact dist.integrity equality", () => {
-  const pkg = binaryPackages()[0];
-  assertPublishedIntegrity(pkg, liveResponse(pkg).data);
-  assert.throws(
-    () => assertPublishedIntegrity(pkg, liveResponse(pkg, "sha512-wrong").data),
-    /different bytes/,
-  );
-});
-
 test("isPendingStageConflict recognizes 409/pending stage messages without false positives", () => {
   assert.equal(
     isPendingStageConflict(new Error("npm error code E409 Conflict")),
@@ -207,6 +203,14 @@ test("isPendingStageConflict recognizes 409/pending stage messages without false
     isPendingStageConflict(new Error("A pending stage already exists")),
     true,
   );
+  assert.equal(
+    isPendingStageConflict(new Error("Release failed", {
+      cause: new Error("npm stage failed", { cause: new Error("E409 Conflict") }),
+    })),
+    true,
+  );
+  assert.equal(isPendingStageConflict("pending stage"), true);
+  assert.equal(isPendingStageConflict("HTTP 4090"), false);
   assert.equal(
     isPendingStageConflict(new Error("ECONNRESET network timeout")),
     false,

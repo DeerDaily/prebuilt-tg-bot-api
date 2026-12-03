@@ -160,7 +160,7 @@ is guarded with `if: github.ref == 'refs/heads/main'`:
 
 Pipeline behavior:
 
-1. Runs `npm ci --ignore-scripts`, `npm run verify`, `npm run versions`,
+1. Runs `npm ci --ignore-scripts`, `npm run verify`,
    `npm run check-package`, `node scripts/deno-launcher-test.ts`, and
    `npm run build:launcher`.
 2. Packs `@deerdaily/bot-api` and checks its status on npm:

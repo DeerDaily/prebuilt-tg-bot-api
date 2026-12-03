@@ -16,7 +16,7 @@ function execOutput(executable: string, argv: string[]): Promise<string> {
   });
 }
 
-test("Windows npm follows PATH and a global CLI upgrade without using a shell", async () => {
+test("Windows npm follows PATH, uses the current Node runtime, and honors global CLI upgrades without a shell", async () => {
   const root = await mkdtemp(join(tmpdir(), "bot-api-npm-resolution-"));
   const user = join(root, "user tools"),
     bundled = join(root, "bundled"),
@@ -34,16 +34,18 @@ test("Windows npm follows PATH and a global CLI upgrade without using a shell", 
         "console.log(JSON.stringify(process.argv.slice(2)))",
       );
     }
+    // A paired node.exe next to npm.cmd must not be executed.
+    await writeFile(join(user, "node.exe"), "unselected runtime fixture");
     const args = ["stage", "view", "literal & text", "$(not-a-command)"];
-    assert.deepEqual((await windowsNpmInvocation(args, [user, bundled])).argv, [
-      cli(user),
-      ...args,
-    ]);
+    const initial = await windowsNpmInvocation(args, [user, bundled]);
+    assert.equal(initial.executable, process.execPath);
+    assert.deepEqual(initial.argv, [cli(user), ...args]);
     await writeFile(
       join(user, "node_modules", "npm", "bin", "npm-prefix.js"),
       `console.log(${JSON.stringify(upgraded)})`,
     );
     const selected = await windowsNpmInvocation(args, [user, bundled]);
+    assert.equal(selected.executable, process.execPath);
     assert.deepEqual(selected.argv, [cli(upgraded), ...args]);
     const stdout = await execOutput(selected.executable, selected.argv);
     assert.deepEqual(JSON.parse(stdout), args);
@@ -64,24 +66,6 @@ async function npmFixture(
   await writeFile(cli, 'console.log("selected fixture CLI")');
   return cli;
 }
-
-test("Windows npm uses the current Node runtime when a different paired node exists", async () => {
-  const root = await mkdtemp(join(tmpdir(), "bot-api-npm-runtime-"));
-  try {
-    await npmFixture(root, `console.log(${JSON.stringify(root)})`);
-    // A paired node.exe next to npm.cmd must not be executed.
-    await writeFile(
-      join(root, "node.exe"),
-      "unselected runtime fixture",
-    );
-    const invocation = await windowsNpmInvocation([], [root]);
-    assert.equal(invocation.executable, process.execPath);
-    const stdout = await execOutput(invocation.executable, invocation.argv);
-    assert.equal(stdout.trim(), "selected fixture CLI");
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
 
 test("Windows npm prefix selection uses the final command's working directory", async () => {
   const root = await mkdtemp(join(tmpdir(), "bot-api-npm-cwd-"));

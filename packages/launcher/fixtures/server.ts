@@ -9,13 +9,7 @@ if (args.includes("--never-listen")) {
 } else {
   const server = createServer((_req, res) => {
     res.writeHead(404, { "content-type": "application/json" });
-    res.end(
-      JSON.stringify({
-        ok: false,
-        error_code: 404,
-        description: "Not Found",
-      }),
-    );
+    res.end(JSON.stringify({ ok: false, error_code: 404 }));
   });
   server.listen(port, "127.0.0.1");
   const shutdown = () => {

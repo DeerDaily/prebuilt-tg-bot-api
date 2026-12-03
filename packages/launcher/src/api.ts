@@ -49,7 +49,7 @@ export function argumentsFor(options: BotApiOptions): string[] {
   if (options.local) args.push("--local");
   if (options.dir !== undefined) args.push("--dir", options.dir);
   if (options.tempDir !== undefined) args.push("--temp-dir", options.tempDir);
-  return [...args, ...options.args ?? []];
+  return [...args, ...(options.args ?? [])];
 }
 
 function formatUrlHost(host: string): string {
@@ -57,8 +57,10 @@ function formatUrlHost(host: string): string {
 }
 
 function isPermissionError(error: unknown): error is Error {
-  return error instanceof Error &&
-    (error.name === "NotCapable" || error.name === "PermissionDenied");
+  return (
+    error instanceof Error &&
+    (error.name === "NotCapable" || error.name === "PermissionDenied")
+  );
 }
 
 function probe(
@@ -117,9 +119,8 @@ function probe(
       let total = 0;
       res.on("data", (chunk: Uint8Array | string) => {
         if (done) return;
-        const bytes = typeof chunk === "string"
-          ? new TextEncoder().encode(chunk)
-          : chunk;
+        const bytes =
+          typeof chunk === "string" ? new TextEncoder().encode(chunk) : chunk;
         total += bytes.byteLength;
         if (total > 4096) {
           finish(false);
@@ -185,31 +186,32 @@ export function createServer(
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new RangeError("port must be between 1 and 65535");
   }
-  for (
-    const value of [
-      options.readyTimeoutMs ?? 30_000,
-      options.stopTimeoutMs ?? 5_000,
-    ]
-  ) {
+  for (const value of [
+    options.readyTimeoutMs ?? 30_000,
+    options.stopTimeoutMs ?? 5_000,
+  ]) {
     validateTimeout(value);
   }
   const running = launch(argumentsFor(options));
   const controller = new AbortController();
   let exitError: Error | undefined;
-  void running.exited.then((code) => {
-    exitError = new Error(`Telegram Bot API exited with code ${code}`);
-    controller.abort();
-  }, (error) => {
-    exitError = error;
-    controller.abort();
-  });
+  void running.exited.then(
+    (code) => {
+      exitError = new Error(`Telegram Bot API exited with code ${code}`);
+      controller.abort();
+    },
+    (error) => {
+      exitError = error;
+      controller.abort();
+    },
+  );
   let readiness: Promise<void> | undefined;
   return {
     get pid() {
       return running.child.pid;
     },
     ready() {
-      return readiness ??= (async () => {
+      readiness ??= (async () => {
         const timeout = options.readyTimeoutMs ?? 30_000;
         const deadline = performance.now() + timeout;
         const host = readinessHost(options.host);
@@ -257,11 +259,12 @@ export function createServer(
           throw new Error("Telegram Bot API stopped before readiness");
         }
         throw new Error(
-          `Telegram Bot API did not respond on http://${
-            formatUrlHost(host)
-          }:${port}/ within ${timeout}ms`,
+          `Telegram Bot API did not respond on http://${formatUrlHost(
+            host,
+          )}:${port}/ within ${timeout}ms`,
         );
       })();
+      return readiness;
     },
     stop() {
       controller.abort();

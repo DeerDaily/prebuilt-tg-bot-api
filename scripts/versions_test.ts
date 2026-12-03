@@ -8,10 +8,8 @@ import { checkVersions } from "./check-versions.ts";
 import { targets } from "./targets.ts";
 import { validateVersionAdvance, versionParts } from "./versions.ts";
 
-test(
-  "release metadata and launcher dependency pin stay in sync",
-  () => checkVersions(),
-);
+test("release metadata and launcher dependency pin stay in sync", () =>
+  checkVersions());
 
 test("validatePin requires a commit SHA, a valid binary version, and a matching tag when supplied", () => {
   const sha = "a".repeat(40);
@@ -27,20 +25,19 @@ test("validatePin requires a commit SHA, a valid binary version, and a matching 
 });
 
 test("version advancement rejects rollback while preserving release rebuilds", () => {
-  for (
-    const [old, next] of [["10.3.0", "10.2.9"], [
-      "10.3.0-build.2",
-      "10.3.0-build.1",
-    ], ["10.3.0-build.2", "10.3.0-build.2"]]
-  ) assert.throws(() => validateVersionAdvance(old, next));
-  for (
-    const [old, next] of [
-      ["10.3.0", "10.3.0-build.1"],
-      ["10.3.0-build.2", "10.3.0-build.10"],
-      ["10.3.0-build.2", "10.3.0"],
-      ["10.3.0-build.2", "10.4.0"],
-    ]
-  ) validateVersionAdvance(old, next);
+  for (const [old, next] of [
+    ["10.3.0", "10.2.9"],
+    ["10.3.0-build.2", "10.3.0-build.1"],
+    ["10.3.0-build.2", "10.3.0-build.2"],
+  ])
+    assert.throws(() => validateVersionAdvance(old, next));
+  for (const [old, next] of [
+    ["10.3.0", "10.3.0-build.1"],
+    ["10.3.0-build.2", "10.3.0-build.10"],
+    ["10.3.0-build.2", "10.3.0"],
+    ["10.3.0-build.2", "10.4.0"],
+  ])
+    validateVersionAdvance(old, next);
 });
 
 const bumpFiles = [
@@ -57,7 +54,9 @@ async function bumpFixture() {
     await fs.mkdir(dirname(destination), { recursive: true });
     await fs.copyFile(file, destination);
   }
-  const pin = JSON.parse(await fs.readFile(join(root, "upstream.json"), "utf8"));
+  const pin = JSON.parse(
+    await fs.readFile(join(root, "upstream.json"), "utf8"),
+  );
   const [major, minor] = versionParts(pin.version).base;
   // The watcher runs these tests after updating the checkout's upstream pin.
   return {
@@ -74,20 +73,18 @@ async function snapshot(root: string): Promise<string[]> {
 }
 
 test("a missing binary resolver prefix or launcher optional pin leaves every bump file untouched", async () => {
-  for (
-    const [file, find, replace] of [
-      [
-        "packages/launcher/src/binary.ts",
-        "@deerdaily/bot-api-",
-        "@invalid/missing-",
-      ],
-      [
-        "packages/launcher/package.json",
-        '"@deerdaily/bot-api-linux-x64"',
-        '"@invalid/missing"',
-      ],
-    ] as const
-  ) {
+  for (const [file, find, replace] of [
+    [
+      "packages/launcher/src/binary.ts",
+      "@deerdaily/bot-api-",
+      "@invalid/missing-",
+    ],
+    [
+      "packages/launcher/package.json",
+      '"@deerdaily/bot-api-linux-x64"',
+      '"@invalid/missing"',
+    ],
+  ] as const) {
     const { root, version, tag } = await bumpFixture();
     try {
       const path = join(root, file);
@@ -123,7 +120,10 @@ test("a bump updates launcher metadata and validates even the no-op path", async
     const once = await snapshot(root);
     await bump("b".repeat(40), version, tag, root);
     assert.deepEqual(await snapshot(root), once);
-    const targetPath = join(root, `packages/binaries/${targets[0]}/package.json`);
+    const targetPath = join(
+      root,
+      `packages/binaries/${targets[0]}/package.json`,
+    );
     const targetManifest = JSON.parse(await fs.readFile(targetPath, "utf8"));
     targetManifest.version = "9.0.0";
     await fs.writeFile(targetPath, JSON.stringify(targetManifest), "utf8");
@@ -147,7 +147,8 @@ test("a mid-bump write failure rolls back already updated files", async (t) => {
       options?: Parameters<typeof fs.writeFile>[2],
     ) => {
       if (
-        String(path) === join(root, "packages/launcher/package.json") && !failed
+        String(path) === join(root, "packages/launcher/package.json") &&
+        !failed
       ) {
         failed = true;
         throw new Error("simulated disk failure");

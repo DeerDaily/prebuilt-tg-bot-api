@@ -16,9 +16,24 @@ npm run verify
 npm run versions
 ```
 
-`verify` checks TypeScript types and runs the launcher and script test suites.
-It also generates and tests the npm launcher. `versions` checks that manifests
-and binary pins agree.
+`verify` checks lint rules, formatting, import order, and TypeScript types, then
+runs the launcher and script test suites. It also generates and tests the npm
+launcher. CI runs the same checks. `versions` checks that manifests and binary
+pins agree.
+
+Biome is the project's linter and formatter. It uses the settings in
+`biome.json` and respects `.gitignore`, including generated output and binaries.
+Use these commands while editing:
+
+```sh
+npm run lint          # Check lint rules, formatting, and import order
+npm run lint:fix      # Apply safe lint fixes, formatting, and import sorting
+npm run format        # Format files
+npm run format:check  # Check formatting without changing files
+```
+
+For editor integration, install the [Biome extension](https://biomejs.dev/configuration/editors/)
+and select Biome as the formatter for supported files.
 
 Local tests use scripts in place of the native server. No C++ toolchain,
 registry credentials, or Telegram credentials are needed. To try the launcher

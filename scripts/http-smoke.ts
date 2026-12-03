@@ -36,7 +36,7 @@ async function unusedPort(): Promise<number> {
   }
   const { port } = address;
   await new Promise<void>((resolve, reject) =>
-    listener.close((error) => error ? reject(error) : resolve())
+    listener.close((error) => (error ? reject(error) : resolve())),
   );
   return port;
 }
@@ -53,10 +53,10 @@ export async function httpSmokeAttempt(
   try {
     const apiId = process.env.TELEGRAM_API_ID;
     const apiHash = process.env.TELEGRAM_API_HASH;
-    const credentialed = Boolean(apiId && apiHash);
+    const credentialed = !!apiId && !!apiHash;
     server = launch({
-      apiId: credentialed ? apiId! : 1,
-      apiHash: credentialed ? apiHash! : "0".repeat(32),
+      apiId: credentialed ? apiId : 1,
+      apiHash: credentialed ? apiHash : "0".repeat(32),
       port,
       local: true,
       dir,
@@ -77,7 +77,7 @@ export async function httpSmokeAttempt(
         `http://127.0.0.1:${port}/bot000:placeholder/getMe`,
         { signal: AbortSignal.timeout(10_000) },
       );
-      const body = await result.json() as {
+      const body = (await result.json()) as {
         ok: boolean;
         error_code: number;
       };
@@ -101,7 +101,7 @@ export async function httpSmokeAttempt(
     } finally {
       // A just-terminated Windows process can briefly keep its files locked.
       await rm(dir, { recursive: true, force: true }).catch((error) =>
-        console.warn(`Could not remove ${dir}: ${error}`)
+        console.warn(`Could not remove ${dir}: ${error}`),
       );
     }
   }

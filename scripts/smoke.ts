@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import process from "node:process";
-import { command, type CommandOptions } from "./command.ts";
+import { type CommandOptions, command } from "./command.ts";
 import { testRegistry } from "./registry.ts";
 import { binaryName } from "./targets.ts";
 
@@ -23,8 +23,8 @@ function help(
     let stderr = "";
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => stdout += chunk);
-    child.stderr.on("data", (chunk: string) => stderr += chunk);
+    child.stdout.on("data", (chunk: string) => (stdout += chunk));
+    child.stderr.on("data", (chunk: string) => (stderr += chunk));
     child.once("error", reject);
     child.once("close", (code) => {
       try {
@@ -43,7 +43,8 @@ function help(
 if (process.env.CI !== "true") {
   throw new Error("Native smoke tests are CI-only");
 }
-const target = process.env.BOT_API_TEST_TARGET!;
+const target = process.env.BOT_API_TEST_TARGET;
+assert.ok(target, "BOT_API_TEST_TARGET must be set");
 const pin = JSON.parse(await readFile("upstream.json", "utf8"));
 const launcher = JSON.parse(
   await readFile("packages/launcher/package.json", "utf8"),
@@ -68,13 +69,17 @@ try {
     join(directory, "package.json"),
     JSON.stringify({ private: true, type: "module" }),
   );
-  await command("npm", [
-    "install",
-    "--ignore-scripts",
-    "--no-audit",
-    "--no-fund",
-    `@deerdaily/bot-api@${launcher.version}`,
-  ], { cwd: directory, env });
+  await command(
+    "npm",
+    [
+      "install",
+      "--ignore-scripts",
+      "--no-audit",
+      "--no-fund",
+      `@deerdaily/bot-api@${launcher.version}`,
+    ],
+    { cwd: directory, env },
+  );
   const installed = join(directory, "node_modules/@deerdaily/bot-api/cli.js");
   await help(process.execPath, [installed, "--help"], { env });
   // Serve HTTP from the real binary; TELEGRAM_API_* secrets, when present,
@@ -83,9 +88,9 @@ try {
     `packages/binaries/${target}/bin/${binaryName(target)}`,
   );
   console.log(
-    await command(process.execPath, [
-      "scripts/http-smoke.ts",
-    ], { env: { TELEGRAM_BOT_API_BINARY: binary } }),
+    await command(process.execPath, ["scripts/http-smoke.ts"], {
+      env: { TELEGRAM_BOT_API_BINARY: binary },
+    }),
   );
   console.log(`Smoke passed: ${target}, binary ${pin.version}`);
 } finally {

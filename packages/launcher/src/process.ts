@@ -74,12 +74,8 @@ export function spawnServer(
     pid = child.pid;
     wait = new Promise((resolve, reject) => {
       child.once("error", reject);
-      child.once(
-        "exit",
-        (code, signal) =>
-          resolve(
-            code ?? 128 + (signal ? constants.signals[signal] ?? 1 : 1),
-          ),
+      child.once("exit", (code, signal) =>
+        resolve(code ?? 128 + (signal ? (constants.signals[signal] ?? 1) : 1)),
       );
     });
     kill = (signal) => {
@@ -120,7 +116,8 @@ export function spawnServer(
         code !== "ESRCH" &&
         (!(error instanceof Error) ||
           !/ESRCH|No such process|not found|terminated/i.test(error.message))
-      ) throw error;
+      )
+        throw error;
     }
   };
   const listeners: Array<[Signal, () => void]> = [];
@@ -128,10 +125,16 @@ export function spawnServer(
     // The console already delivered Ctrl+C/Ctrl+Break to the server. Let it
     // shut down by itself; terminate it only if it outlives the grace period.
     for (const signal of consoleEvents) {
-      listeners.push([signal, () => {
-        quitSent = true; // The console has already delivered the quit event.
-        forceTimer ??= setTimeout(() => signalChild("SIGKILL"), consoleGraceMs);
-      }]);
+      listeners.push([
+        signal,
+        () => {
+          quitSent = true; // The console has already delivered the quit event.
+          forceTimer ??= setTimeout(
+            () => signalChild("SIGKILL"),
+            consoleGraceMs,
+          );
+        },
+      ]);
     }
   } else if (forward) {
     for (const signal of relayed) {
@@ -146,18 +149,20 @@ export function spawnServer(
     if (!quitSent) signalChild("SIGTERM");
   };
   process.on("exit", onExit);
-  const exited = wait.catch((error: Error) => {
-    throw new Error(`Unable to start Telegram Bot API: ${error.message}`, {
-      cause: error,
+  const exited = wait
+    .catch((error: Error) => {
+      throw new Error(`Unable to start Telegram Bot API: ${error.message}`, {
+        cause: error,
+      });
+    })
+    .finally(() => {
+      settled = true;
+      clearTimeout(forceTimer);
+      for (const [signal, listener] of listeners) {
+        process.off(signal, listener);
+      }
+      process.off("exit", onExit);
     });
-  }).finally(() => {
-    settled = true;
-    clearTimeout(forceTimer);
-    for (const [signal, listener] of listeners) {
-      process.off(signal, listener);
-    }
-    process.off("exit", onExit);
-  });
   void exited.catch(() => {});
   return {
     child: { pid },
@@ -168,7 +173,7 @@ export function spawnServer(
       } catch (error) {
         return Promise.reject(error);
       }
-      return shutdown ??= (async () => {
+      shutdown ??= (async () => {
         if (settled) {
           await exited;
           return;
@@ -181,6 +186,7 @@ export function spawnServer(
           clearTimeout(timer);
         }
       })();
+      return shutdown;
     },
   };
 }

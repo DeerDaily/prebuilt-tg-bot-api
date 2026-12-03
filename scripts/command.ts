@@ -44,7 +44,7 @@ function runOutput(
     let stderr = "";
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => stdout += chunk);
+    child.stdout.on("data", (chunk: string) => (stdout += chunk));
     child.stderr.on("data", (chunk: string) => {
       stderr += chunk;
       process.stderr.write(chunk);
@@ -68,9 +68,9 @@ export async function windowsNpmInvocation(
     // Version-manager native shims (for example Volta) can execute directly.
     const exe = join(directory, "npm.exe");
     if (await exists(exe)) return { executable: exe, argv: args };
-    if (!await exists(join(directory, "npm.cmd"))) continue;
+    if (!(await exists(join(directory, "npm.cmd")))) continue;
     let cli = join(directory, "node_modules", "npm", "bin", "npm-cli.js");
-    if (!await exists(cli)) {
+    if (!(await exists(cli))) {
       throw new Error(
         `Unsupported npm.cmd shim in ${directory}; use an npm installation with its JavaScript entrypoint`,
       );
@@ -92,7 +92,7 @@ export async function windowsNpmInvocation(
       }
       const prefix = result.stdout.trim();
       const upgraded = join(prefix, "node_modules", "npm", "bin", "npm-cli.js");
-      if (prefix && await exists(upgraded)) cli = upgraded;
+      if (prefix && (await exists(upgraded))) cli = upgraded;
     }
     return { executable, argv: [cli, ...args] };
   }

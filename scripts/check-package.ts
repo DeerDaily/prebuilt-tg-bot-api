@@ -38,13 +38,11 @@ try {
       await readFile(join(stage, "package.json"), "utf8"),
     );
     const [info] = JSON.parse(
-      await command("npm", [
-        "pack",
-        "--ignore-scripts",
-        "--json",
-        "--pack-destination",
-        tarballs,
-      ], { cwd: stage }),
+      await command(
+        "npm",
+        ["pack", "--ignore-scripts", "--json", "--pack-destination", tarballs],
+        { cwd: stage },
+      ),
     );
     packages.push({
       name: manifest.name,
@@ -76,13 +74,11 @@ try {
     "Built npm launcher optionalDependencies must match the supported targets and upstream.json version",
   );
   const [launcherInfo] = JSON.parse(
-    await command("npm", [
-      "pack",
-      "--ignore-scripts",
-      "--json",
-      "--pack-destination",
-      tarballs,
-    ], { cwd: resolve("dist/npm-launcher") }),
+    await command(
+      "npm",
+      ["pack", "--ignore-scripts", "--json", "--pack-destination", tarballs],
+      { cwd: resolve("dist/npm-launcher") },
+    ),
   );
   packages.push({
     name: launcherManifest.name,
@@ -93,10 +89,8 @@ try {
   });
 
   const downloaded = new Set<string>();
-  const registry = await testRegistry(
-    packages,
-    tarballs,
-    (name) => downloaded.add(name),
+  const registry = await testRegistry(packages, tarballs, (name) =>
+    downloaded.add(name),
   );
   try {
     const url = `http://127.0.0.1:${registry.port}/`;
@@ -113,16 +107,20 @@ try {
       NPM_CONFIG_USERCONFIG: npmrc,
       NPM_CONFIG_CACHE: join(temporary, "npm-cache"),
     };
-    await command("npm", [
-      "install",
-      "--ignore-scripts",
-      "--no-audit",
-      "--no-fund",
-      `@deerdaily/bot-api@${launcherManifest.version}`,
-    ], {
-      cwd: consumer,
-      env: npmEnv,
-    });
+    await command(
+      "npm",
+      [
+        "install",
+        "--ignore-scripts",
+        "--no-audit",
+        "--no-fund",
+        `@deerdaily/bot-api@${launcherManifest.version}`,
+      ],
+      {
+        cwd: consumer,
+        env: npmEnv,
+      },
+    );
     let hostTarget: string | undefined;
     try {
       hostTarget = targetFor(process.platform, process.arch);
@@ -141,19 +139,18 @@ try {
         : "npm should download only the launcher on unsupported hosts",
     );
     // Verify the published package exports map from a consumer directory.
-    await command(process.execPath, [
-      "--input-type=module",
-      "-e",
-      'import { startBotApiServer } from "@deerdaily/bot-api"; if (typeof startBotApiServer !== "function") process.exit(1); try { await import("@deerdaily/bot-api/api"); process.exit(1); } catch (error) { if (error?.code !== "ERR_PACKAGE_PATH_NOT_EXPORTED") throw error; }',
-    ], { cwd: consumer });
+    await command(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        'import { startBotApiServer } from "@deerdaily/bot-api"; if (typeof startBotApiServer !== "function") process.exit(1); try { await import("@deerdaily/bot-api/api"); process.exit(1); } catch (error) { if (error?.code !== "ERR_PACKAGE_PATH_NOT_EXPORTED") throw error; }',
+      ],
+      { cwd: consumer },
+    );
     // Verify published declarations are self-contained without @types/node or
     // relative .ts import specifiers (works with skipLibCheck: false).
-    const packageRoot = join(
-      consumer,
-      "node_modules",
-      "@deerdaily",
-      "bot-api",
-    );
+    const packageRoot = join(consumer, "node_modules", "@deerdaily", "bot-api");
     const entryDeclaration = await readFile(
       join(packageRoot, "mod.d.ts"),
       "utf8",
@@ -207,22 +204,23 @@ try {
     const tsc = fileURLToPath(
       new URL("../node_modules/typescript/bin/tsc", import.meta.url),
     );
-    await command(process.execPath, [tsc, "-p", join(consumer, "tsconfig.json")]);
+    await command(process.execPath, [
+      tsc,
+      "-p",
+      join(consumer, "tsconfig.json"),
+    ]);
     // Verify npm's installed bin shim executes the CLI on all platforms.
-    const shimOutput = await command("npm", [
-      "exec",
-      "--no",
-      "--",
-      "bot-api",
-      "-e",
-      'console.log("shim-ok")',
-    ], {
-      cwd: consumer,
-      env: {
-        ...npmEnv,
-        TELEGRAM_BOT_API_BINARY: process.execPath,
+    const shimOutput = await command(
+      "npm",
+      ["exec", "--no", "--", "bot-api", "-e", 'console.log("shim-ok")'],
+      {
+        cwd: consumer,
+        env: {
+          ...npmEnv,
+          TELEGRAM_BOT_API_BINARY: process.execPath,
+        },
       },
-    });
+    );
     assert.equal(shimOutput.trim(), "shim-ok");
     console.log(
       `Validated npm package install, exports, bin shim, and optional dependency filtering for ${

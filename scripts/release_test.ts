@@ -29,7 +29,7 @@ function binaryPackages(version = "10.3.0"): StagedPackage[] {
   return binaryPackageNames().map((name) => ({
     name,
     version,
-    filename: name.slice(1).replace("/", "-") + ".tgz",
+    filename: `${name.slice(1).replace("/", "-")}.tgz`,
     ...hashes(bytes),
     tag: distTagFor(version),
   }));
@@ -61,13 +61,13 @@ test("tarball verification and npm receipts reject changed bytes", () => {
   assert.equal(stageReceipt(receipt(pkg), pkg), stageId);
   assert.equal(stageReceipt(JSON.stringify({ ...pkg, stageId }), pkg), stageId);
   assert.throws(() =>
-    stageReceipt(receipt({ ...pkg, ...hashes(new Uint8Array([1])) }), pkg)
+    stageReceipt(receipt({ ...pkg, ...hashes(new Uint8Array([1])) }), pkg),
   );
 });
 
 test("lookupPublicVersion distinguishes confirmed 404, live 200, and registry errors", async () => {
-  const pkg = binaryPackages("10.3.0").find(({ name }) =>
-    name === "@deerdaily/bot-api-linux-x64"
+  const pkg = binaryPackages("10.3.0").find(
+    ({ name }) => name === "@deerdaily/bot-api-linux-x64",
   );
   assert.ok(pkg);
   let requestedUrl: string | undefined;
@@ -81,27 +81,24 @@ test("lookupPublicVersion distinguishes confirmed 404, live 200, and registry er
   );
   assert.deepEqual(absent, { status: "absent" });
 
-  const live = await lookupPublicVersion(
-    pkg,
-    () =>
-      Promise.resolve(
-        new Response(
-          JSON.stringify({
-            name: pkg.name,
-            version: pkg.version,
-            dist: { integrity: pkg.integrity },
-          }),
-          { status: 200 },
-        ),
+  const live = await lookupPublicVersion(pkg, () =>
+    Promise.resolve(
+      new Response(
+        JSON.stringify({
+          name: pkg.name,
+          version: pkg.version,
+          dist: { integrity: pkg.integrity },
+        }),
+        { status: 200 },
       ),
+    ),
   );
   assert.deepEqual(live, liveResponse(pkg));
 
   await assert.rejects(
     () =>
-      lookupPublicVersion(
-        pkg,
-        () => Promise.resolve(new Response("Service Unavailable", { status: 503 })),
+      lookupPublicVersion(pkg, () =>
+        Promise.resolve(new Response("Service Unavailable", { status: 503 })),
       ),
     /HTTP 503/,
   );
@@ -122,7 +119,9 @@ test("stagePackages preserves earlier stage IDs and SHA-512 integrities when a l
     stage: (pkg) => {
       if (index === 2) {
         return Promise.reject(
-          new Error("npm stage failed (1): npm error code E409 version already staged"),
+          new Error(
+            "npm stage failed (1): npm error code E409 version already staged",
+          ),
         );
       }
       return Promise.resolve(receipt(pkg, ids[index++]));
@@ -149,7 +148,10 @@ test("stagePackages preserves earlier stage IDs and SHA-512 integrities when a l
   });
   assert.match(summary, new RegExp(ids[0]));
   assert.match(summary, new RegExp(ids[1]));
-  assert.match(summary, new RegExp(packages[0].integrity.replace(/[+/=]/g, "\\$&")));
+  assert.match(
+    summary,
+    new RegExp(packages[0].integrity.replace(/[+/=]/g, "\\$&")),
+  );
   assert.match(summary, /Staged Packages/);
 });
 
@@ -204,9 +206,13 @@ test("isPendingStageConflict recognizes 409/pending stage messages without false
     true,
   );
   assert.equal(
-    isPendingStageConflict(new Error("Release failed", {
-      cause: new Error("npm stage failed", { cause: new Error("E409 Conflict") }),
-    })),
+    isPendingStageConflict(
+      new Error("Release failed", {
+        cause: new Error("npm stage failed", {
+          cause: new Error("E409 Conflict"),
+        }),
+      }),
+    ),
     true,
   );
   assert.equal(isPendingStageConflict("pending stage"), true);
@@ -221,8 +227,13 @@ test("checkPinnedBinariesLive reports missing 404s cleanly and propagates regist
   const allLive = await checkPinnedBinariesLive("10.3.0", (pkg) =>
     Promise.resolve({
       status: "live",
-      data: { name: pkg.name, version: pkg.version, dist: { integrity: "sha512-x" } },
-    }));
+      data: {
+        name: pkg.name,
+        version: pkg.version,
+        dist: { integrity: "sha512-x" },
+      },
+    }),
+  );
   assert.deepEqual(allLive, { allLive: true, missing: [] });
 
   const partial = await checkPinnedBinariesLive("10.3.0", (pkg) =>
@@ -230,10 +241,15 @@ test("checkPinnedBinariesLive reports missing 404s cleanly and propagates regist
       pkg.name === "@deerdaily/bot-api-win32-x64"
         ? { status: "absent" }
         : {
-          status: "live",
-          data: { name: pkg.name, version: pkg.version, dist: { integrity: "sha512-x" } },
-        },
-    ));
+            status: "live",
+            data: {
+              name: pkg.name,
+              version: pkg.version,
+              dist: { integrity: "sha512-x" },
+            },
+          },
+    ),
+  );
   assert.deepEqual(partial, {
     allLive: false,
     missing: ["@deerdaily/bot-api-win32-x64@10.3.0"],
@@ -242,7 +258,8 @@ test("checkPinnedBinariesLive reports missing 404s cleanly and propagates regist
   await assert.rejects(
     () =>
       checkPinnedBinariesLive("10.3.0", () =>
-        Promise.reject(new Error("HTTP 502"))),
+        Promise.reject(new Error("HTTP 502")),
+      ),
     /HTTP 502/,
   );
 });
@@ -250,7 +267,7 @@ test("checkPinnedBinariesLive reports missing 404s cleanly and propagates regist
 test("planDraftRelease creates missing drafts, reuses matching drafts, and refuses conflicts or published releases", () => {
   const commit = "a".repeat(40);
   const assets = {
-    "SHA256SUMS": "1".repeat(64),
+    SHA256SUMS: "1".repeat(64),
     "LICENSES.tar.gz": "2".repeat(64),
   };
   const expected = { tag: "binaries-v10.3.0", commit, assets };
@@ -273,13 +290,15 @@ test("planDraftRelease creates missing drafts, reuses matching drafts, and refus
   });
 
   assert.throws(
-    () =>
-      planDraftRelease({ ...matchingDraft, draft: false }, expected),
+    () => planDraftRelease({ ...matchingDraft, draft: false }, expected),
     /already published/,
   );
   assert.throws(
     () =>
-      planDraftRelease({ ...matchingDraft, target_commitish: "b".repeat(40) }, expected),
+      planDraftRelease(
+        { ...matchingDraft, target_commitish: "b".repeat(40) },
+        expected,
+      ),
     /Conflicting draft release/,
   );
   assert.throws(

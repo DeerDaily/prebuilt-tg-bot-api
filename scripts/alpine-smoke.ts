@@ -20,10 +20,8 @@ const packages = JSON.parse(
 const root = await mkdtemp(join(tmpdir(), "bot-api-alpine-smoke-"));
 try {
   const downloaded = new Set<string>();
-  const registry = await testRegistry(
-    packages,
-    "dist/packages",
-    (name) => downloaded.add(name),
+  const registry = await testRegistry(packages, "dist/packages", (name) =>
+    downloaded.add(name),
   );
   try {
     const url = `http://127.0.0.1:${registry.port}/`;
@@ -35,31 +33,32 @@ try {
       join(consumer, "package.json"),
       JSON.stringify({ private: true, type: "module" }),
     );
-    await command("npm", [
-      "install",
-      "--ignore-scripts",
-      "--no-audit",
-      "--no-fund",
-      `@deerdaily/bot-api@${launcher.version}`,
-    ], {
-      cwd: consumer,
-      env: {
-        NPM_CONFIG_REGISTRY: url,
-        NPM_CONFIG_USERCONFIG: npmrc,
-        NPM_CONFIG_CACHE: join(root, "npm-cache"),
+    await command(
+      "npm",
+      [
+        "install",
+        "--ignore-scripts",
+        "--no-audit",
+        "--no-fund",
+        `@deerdaily/bot-api@${launcher.version}`,
+      ],
+      {
+        cwd: consumer,
+        env: {
+          NPM_CONFIG_REGISTRY: url,
+          NPM_CONFIG_USERCONFIG: npmrc,
+          NPM_CONFIG_CACHE: join(root, "npm-cache"),
+        },
       },
-    });
+    );
     assert.deepEqual(
       downloaded,
-      new Set([
-        "@deerdaily/bot-api",
-        `@deerdaily/bot-api-${target}`,
-      ]),
+      new Set(["@deerdaily/bot-api", `@deerdaily/bot-api-${target}`]),
     );
     const directory = join(consumer, "node_modules", "@deerdaily");
-    const resolver = await import(
+    const resolver = (await import(
       pathToFileURL(join(directory, "bot-api", "src", "binary.js")).href
-    ) as {
+    )) as {
       targetFor(platform: string, arch: string): string;
       resolveBinaryPath(): string;
     };
@@ -68,10 +67,11 @@ try {
       resolver.resolveBinaryPath(),
       join(directory, `bot-api-${target}`, "bin", "telegram-bot-api"),
     );
-    const result = spawnSync(process.execPath, [
-      join(directory, "bot-api", "cli.js"),
-      "--help",
-    ], { encoding: "utf8" });
+    const result = spawnSync(
+      process.execPath,
+      [join(directory, "bot-api", "cli.js"), "--help"],
+      { encoding: "utf8" },
+    );
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stdout + result.stderr, /Telegram Bot API server/);
     console.log(

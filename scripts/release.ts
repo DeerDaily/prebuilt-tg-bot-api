@@ -61,9 +61,10 @@ export function distTagFor(version: string): "latest" | "build" {
   return version.includes("-") ? "build" : "latest";
 }
 
-export function hashes(
-  bytes: Uint8Array,
-): { integrity: string; shasum: string } {
+export function hashes(bytes: Uint8Array): {
+  integrity: string;
+  shasum: string;
+} {
   return {
     integrity: `sha512-${createHash("sha512").update(bytes).digest("base64")}`,
     shasum: createHash("sha1").update(bytes).digest("hex"),
@@ -109,9 +110,9 @@ export async function lookupPublicVersion(
   fetchImpl: typeof fetch = fetch,
 ): Promise<LookupResult> {
   const response = await fetchImpl(
-    `${registry}/${encodeURIComponent(pkg.name)}/${
-      encodeURIComponent(pkg.version)
-    }`,
+    `${registry}/${encodeURIComponent(pkg.name)}/${encodeURIComponent(
+      pkg.version,
+    )}`,
   );
   if (response.status === 404) return { status: "absent" };
   if (!response.ok) {
@@ -119,7 +120,7 @@ export async function lookupPublicVersion(
       `Registry lookup failed for ${pkg.name}@${pkg.version}: HTTP ${response.status}`,
     );
   }
-  const body = await response.json() as {
+  const body = (await response.json()) as {
     name?: unknown;
     version?: unknown;
     dist?: { integrity?: unknown };
@@ -157,8 +158,9 @@ export function isPendingStageConflict(error: unknown): boolean {
     }
   }
   const text = parts.join("\n");
-  return /\b409\b|\bE409\b|already\s+(?:staged|reserved|exists)|pending\s+stage|staged\s+(?:package|version)\s+.*conflict|cannot\s+publish\s+over/i
-    .test(text);
+  return /\b409\b|\bE409\b|already\s+(?:staged|reserved|exists)|pending\s+stage|staged\s+(?:package|version)\s+.*conflict|cannot\s+publish\s+over/i.test(
+    text,
+  );
 }
 
 export function formatPendingStageConflict(
@@ -378,7 +380,9 @@ export function createDeterministicTarGz(
   for (const filename of Object.keys(files).sort()) {
     assert.match(filename, /^[a-zA-Z0-9._-]+$/);
     const data = files[filename];
-    chunks.push(writeTarHeader(`${directoryName}/${filename}`, data.byteLength, "0"));
+    chunks.push(
+      writeTarHeader(`${directoryName}/${filename}`, data.byteLength, "0"),
+    );
     chunks.push(data);
     const remainder = data.byteLength % 512;
     if (remainder !== 0) {
@@ -429,8 +433,9 @@ export function assertMainReleaseContext(dryRun: boolean): {
   }
   const serverUrl = process.env.GITHUB_SERVER_URL;
   const runId = process.env.GITHUB_RUN_ID;
-  const runUrl = serverUrl && runId
-    ? `${serverUrl}/${repository}/actions/runs/${runId}`
-    : undefined;
+  const runUrl =
+    serverUrl && runId
+      ? `${serverUrl}/${repository}/actions/runs/${runId}`
+      : undefined;
   return { commit, runUrl };
 }

@@ -84,8 +84,6 @@ try {
   );
   console.log(
     await command(process.execPath, [
-      "--import",
-      "./scripts/local-resolve.mjs",
       "scripts/http-smoke.ts",
     ], { env: { TELEGRAM_BOT_API_BINARY: binary } }),
   );

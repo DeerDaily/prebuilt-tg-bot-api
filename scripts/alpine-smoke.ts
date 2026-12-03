@@ -53,13 +53,12 @@ try {
       downloaded,
       new Set([
         "@deerdaily/bot-api",
-        "@deerdaily/bot-api-binaries",
         `@deerdaily/bot-api-${target}`,
       ]),
     );
     const directory = join(consumer, "node_modules", "@deerdaily");
     const resolver = await import(
-      pathToFileURL(join(directory, "bot-api-binaries", "index.js")).href
+      pathToFileURL(join(directory, "bot-api", "src", "binary.js")).href
     ) as {
       targetFor(platform: string, arch: string): string;
       resolveBinaryPath(): string;

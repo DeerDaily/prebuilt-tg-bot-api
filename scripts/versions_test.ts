@@ -52,9 +52,7 @@ const bumpFiles = [
   "upstream.json",
   "packages/launcher/src/binary.ts",
   "packages/launcher/package.json",
-  ...[...targets, "meta"].map((target) =>
-    `packages/binaries/${target}/package.json`
-  ),
+  ...targets.map((target) => `packages/binaries/${target}/package.json`),
 ];
 
 async function bumpFixture() {
@@ -80,17 +78,17 @@ async function snapshot(root: string): Promise<string[]> {
   );
 }
 
-test("a missing source import or launcher dependency pin leaves every bump file untouched", async () => {
+test("a missing binary resolver prefix or launcher optional pin leaves every bump file untouched", async () => {
   for (
     const [file, find, replace] of [
       [
         "packages/launcher/src/binary.ts",
-        "@deerdaily/bot-api-binaries",
-        "@invalid/missing",
+        "@deerdaily/bot-api-",
+        "@invalid/missing-",
       ],
       [
         "packages/launcher/package.json",
-        '"@deerdaily/bot-api-binaries"',
+        '"@deerdaily/bot-api-linux-x64"',
         '"@invalid/missing"',
       ],
     ] as const
@@ -120,18 +118,20 @@ test("a bump updates launcher metadata and validates even the no-op path", async
     await bump("b".repeat(40), version, tag, root);
     await checkVersions(root);
     const afterLauncher = JSON.parse(await fs.readFile(launcherPath, "utf8"));
-    assert.equal(
-      afterLauncher.dependencies["@deerdaily/bot-api-binaries"],
-      version,
-    );
+    for (const target of targets) {
+      assert.equal(
+        afterLauncher.optionalDependencies[`@deerdaily/bot-api-${target}`],
+        version,
+      );
+    }
     assert.notEqual(afterLauncher.version, beforeLauncher.version);
     const once = await snapshot(root);
     await bump("b".repeat(40), version, tag, root);
     assert.deepEqual(await snapshot(root), once);
-    const metaPath = join(root, "packages/binaries/meta/package.json");
-    const meta = JSON.parse(await fs.readFile(metaPath, "utf8"));
-    meta.version = "9.0.0";
-    await fs.writeFile(metaPath, JSON.stringify(meta), "utf8");
+    const targetPath = join(root, `packages/binaries/${targets[0]}/package.json`);
+    const targetManifest = JSON.parse(await fs.readFile(targetPath, "utf8"));
+    targetManifest.version = "9.0.0";
+    await fs.writeFile(targetPath, JSON.stringify(targetManifest), "utf8");
     await assert.rejects(() => bump("b".repeat(40), version, tag, root));
   } finally {
     await fs.rm(root, { recursive: true, force: true });

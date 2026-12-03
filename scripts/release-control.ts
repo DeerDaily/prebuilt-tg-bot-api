@@ -13,7 +13,6 @@ import {
   registry,
   releaseKind,
   repository,
-  requireApprovalDependencies,
   requirePublicBinaries,
   validateStageId,
 } from "./release.ts";
@@ -82,7 +81,6 @@ async function main(): Promise<void> {
         ]),
       );
       const pkg = matchStage(release, stage);
-      await requireApprovalDependencies(release, pkg);
       if (kind === "launcher") {
         await requirePublicBinaries(release.binaryVersion!);
       }

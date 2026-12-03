@@ -7,7 +7,6 @@ import {
   type Release,
   type ReleasePackage,
   repository,
-  requireApprovalDependencies,
   requirePublicBinaries,
   stagePackages,
   stageReceipt,
@@ -198,36 +197,6 @@ test("approval binds a stage to the saved package, version, tag and checksum", (
   assert.throws(() => matchStage(release, stage));
 });
 
-test("meta-package approval requires every platform's exact public integrity", async () => {
-  const release = fixture();
-  const meta = release.packages.at(-1)!;
-  const visited: string[] = [];
-  await requireApprovalDependencies(release, meta, (pkg) => {
-    visited.push(pkg.name);
-    return Promise.resolve(publicPackage(pkg as ReleasePackage));
-  });
-  assert.deepEqual(visited, packageNames("binaries").slice(0, -1));
-  await assert.rejects(
-    () =>
-      requireApprovalDependencies(release, meta, () => Promise.resolve(null)),
-    /not public yet/,
-  );
-  await assert.rejects(
-    () =>
-      requireApprovalDependencies(release, meta, (pkg) =>
-        Promise.resolve({
-          name: pkg.name,
-          version: pkg.version,
-          dist: {
-            integrity: pkg.name === release.packages.at(-2)!.name
-              ? "wrong"
-              : pkg.integrity,
-          },
-        })),
-    /different bytes/,
-  );
-});
-
 test("launcher releases require one launcher package, binaryVersion, and no native assets", () => {
   const release: Release = {
     ...fixture(),
@@ -281,13 +250,13 @@ test("launcher staging and approval require all public binary packages", async (
     () =>
       requirePublicBinaries("10.3.0", (pkg) =>
         Promise.resolve(
-          pkg.name === "@deerdaily/bot-api-binaries" ? null : {
+          pkg.name === "@deerdaily/bot-api-win32-x64" ? null : {
             name: pkg.name,
             version: pkg.version,
             dist: { integrity: "sha512-placeholder" },
           },
         )),
-    /Missing public binary dependency: @deerdaily\/bot-api-binaries@10\.3\.0/,
+    /Missing public binary dependency: @deerdaily\/bot-api-win32-x64@10\.3\.0/,
   );
 });
 

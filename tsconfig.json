@@ -12,10 +12,7 @@
     "verbatimModuleSyntax": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
-    "skipLibCheck": true,
-    "paths": {
-      "@deerdaily/bot-api-binaries": ["./packages/binaries/meta/index.d.ts"]
-    }
+    "skipLibCheck": true
   },
   "include": [
     "packages/launcher/**/*.ts",

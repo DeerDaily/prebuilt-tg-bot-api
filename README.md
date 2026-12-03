@@ -109,8 +109,8 @@ TELEGRAM_BOT_API_BINARY=/opt/telegram-bot-api npx @deerdaily/bot-api --help
 The override skips platform detection and executable resolution. It is a single
 executable path, never a shell command, and works with both the CLI and API.
 
-The override does not remove the launcher's `@deerdaily/bot-api-binaries`
-dependency from the package graph. Before going offline, install or cache npm
+The override does not remove the launcher's optional platform binary
+dependencies from the package graph. Before going offline, install or cache npm
 dependencies beforehand.
 
 ## Deployment considerations

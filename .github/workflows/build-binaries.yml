@@ -7,11 +7,6 @@ on:
         required: false
         type: string
   workflow_call:
-  push:
-    paths:
-      - upstream.json
-      - scripts/build-*
-      - .github/workflows/build-binaries.yml
 permissions:
   contents: read
   actions: read

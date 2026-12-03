@@ -66,10 +66,9 @@ export function releaseKind(value: string): ReleaseKind {
   return value;
 }
 export function packageNames(kind: ReleaseKind): string[] {
-  return kind === "launcher" ? ["@deerdaily/bot-api"] : [
-    ...targets.map((target) => `@deerdaily/bot-api-${target}`),
-    "@deerdaily/bot-api-binaries",
-  ];
+  return kind === "launcher"
+    ? ["@deerdaily/bot-api"]
+    : targets.map((target) => `@deerdaily/bot-api-${target}`);
 }
 export function validateRun(
   run: WorkflowRun,
@@ -235,20 +234,6 @@ export function matchStage(
   if (stage.integrity) assert.equal(stage.integrity, pkg.integrity);
   if (pkg.stageId) assert.equal(stage.id, pkg.stageId);
   return pkg;
-}
-
-/** Prevent exposing a meta-package before all of its exact platform pins exist. */
-export async function requireApprovalDependencies(
-  release: Release,
-  pkg: ReleasePackage,
-  lookup: (pkg: ReleasePackage) => ReturnType<typeof publicVersion> =
-    publicVersion,
-): Promise<void> {
-  if (pkg.name === "@deerdaily/bot-api-binaries") {
-    for (const dependency of release.packages.slice(0, -1)) {
-      assertPublishedIntegrity(dependency, await lookup(dependency));
-    }
-  }
 }
 
 /** Require all pinned binary packages to be public on npm before staging or approving a launcher. */

@@ -1,19 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { cp, mkdir, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { createServer as createListener } from "node:net";
 import { resolve } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
 
-// Test the generated Node distribution against the real checked-in meta-package.
-await mkdir("dist/npm-launcher/node_modules/@deerdaily", { recursive: true });
-await cp(
-  "packages/binaries/meta",
-  "dist/npm-launcher/node_modules/@deerdaily/bot-api-binaries",
-  { recursive: true },
-);
 const { createServer } = await import("../dist/npm-launcher/src/api.js");
 const { spawnServer } = await import("../dist/npm-launcher/src/process.js");
 const cli = resolve("dist/npm-launcher/cli.js");
@@ -30,12 +23,18 @@ function launch(args, options = {}) {
   });
 }
 
-test("Node distribution keeps exact dependency version", async () => {
+test("Node distribution keeps exact optional dependency versions", async () => {
   const pkg = JSON.parse(
     await readFile("dist/npm-launcher/package.json", "utf8"),
   );
   const pin = JSON.parse(await readFile("upstream.json", "utf8"));
-  assert.equal(pkg.dependencies["@deerdaily/bot-api-binaries"], pin.version);
+  assert.equal(pkg.dependencies, undefined);
+  assert.deepEqual(pkg.optionalDependencies, {
+    "@deerdaily/bot-api-linux-x64": pin.version,
+    "@deerdaily/bot-api-linux-arm64": pin.version,
+    "@deerdaily/bot-api-darwin-arm64": pin.version,
+    "@deerdaily/bot-api-win32-x64": pin.version,
+  });
 });
 
 test("Node CLI preserves argv, stdout, stderr, environment and exit code", {

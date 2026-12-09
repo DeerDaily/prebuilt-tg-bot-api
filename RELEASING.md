@@ -209,15 +209,13 @@ and `blacksmith-16vcpu-ubuntu-2404-arm`) for native builds with Alpine 3.22 and
 static OpenSSL, zlib, musl, and compiler runtimes. Each Linux package omits
 `"libc"` so the same static binary serves both glibc and musl hosts. macOS
 targets 15+ on Apple Silicon using `blacksmith-6vcpu-macos-15` for native builds
-and smoke tests, with static OpenSSL (pinned
+and smoke tests (ordinary CI uses `macos-15`), with static OpenSSL (pinned
 source release, system CA paths) and Homebrew zlib, system libraries, and ad-hoc
 code signing. The build rejects linker warnings about dependencies built for a
 newer macOS than the deployment target. Windows uses
 `blacksmith-8vcpu-windows-2025` for native builds with MSVC and vcpkg static
-dependencies. Ordinary CI runs on Groundbox runners (`groundbox-2vcpu`,
-`groundbox-macos-6vcpu`, and `groundbox-windows-2vcpu`), while Linux/Windows
-smoke tests remain on GitHub-hosted runners. The upstream source and submodule
-commits are pinned.
+dependencies. Ordinary CI and Linux/Windows smoke tests remain on GitHub-hosted
+runners. The upstream source and submodule commits are pinned.
 
 Runner images, distribution package revisions, Homebrew, and the runner's vcpkg
 baseline can evolve; these are repeatable CI recipes, not a claim of

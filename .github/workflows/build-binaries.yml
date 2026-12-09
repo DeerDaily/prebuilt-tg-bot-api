@@ -31,7 +31,7 @@ jobs:
           - target: linux-x64
             runner: blacksmith-8vcpu-ubuntu-2404
           - target: linux-arm64
-            runner: blacksmith-8vcpu-ubuntu-2404-arm
+            runner: blacksmith-16vcpu-ubuntu-2404-arm
           - target: darwin-arm64
             runner: blacksmith-6vcpu-macos-15
           - target: win32-x64

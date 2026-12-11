@@ -9,6 +9,7 @@ import {
 } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import process from "node:process";
+import { buildLauncher } from "./build-npm.ts";
 import { checkVersions } from "./check-versions.ts";
 import { command, isMain } from "./command.ts";
 import { TARGETS } from "./targets.ts";
@@ -63,7 +64,7 @@ export async function assemble(
     await copyFile(`licenses/${license}`, `dist/release/LICENSES/${license}`);
   }
   if (includeLauncher) {
-    await command(process.execPath, ["scripts/build-npm.mjs"]);
+    await buildLauncher();
   }
   const packed: PackedPackage[] = [];
   const directories = [

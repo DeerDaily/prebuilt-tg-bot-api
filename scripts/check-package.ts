@@ -12,6 +12,7 @@ import { join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import type { PackedPackage } from "./assemble.ts";
+import { buildLauncher } from "./build-npm.ts";
 import { command } from "./command.ts";
 import { testRegistry } from "./registry.ts";
 import {
@@ -26,7 +27,7 @@ import {
 // Validate the npm launcher's dependency graph and optional-dependency
 // platform filtering before registry setup, using JS-only package fixtures.
 // Native payloads are independently tested by build-binaries.
-await command(process.execPath, ["scripts/build-npm.mjs"]);
+await buildLauncher();
 
 const temporary = await mkdtemp(join(tmpdir(), "bot-api-package-check-"));
 const tarballs = join(temporary, "tarballs");

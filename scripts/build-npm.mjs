@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { chmod, copyFile, readFile, rm, writeFile } from "node:fs/promises";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { targets } from "./targets.ts";
+import { TARGETS } from "./targets.ts";
 
 const manifest = JSON.parse(
   await readFile("packages/launcher/package.json", "utf8"),
@@ -12,11 +12,11 @@ const pin = JSON.parse(await readFile("upstream.json", "utf8"));
 const optionalDependencies = manifest.optionalDependencies ?? {};
 assert.equal(
   Object.keys(optionalDependencies).length,
-  targets.length,
+  TARGETS.length,
   "packages/launcher/package.json optionalDependencies must list only the supported platform packages",
 );
-for (const target of targets) {
-  const name = `@deerdaily/bot-api-${target}`;
+for (const target of TARGETS) {
+  const name = target.packageName;
   assert.equal(
     optionalDependencies[name],
     pin.version,

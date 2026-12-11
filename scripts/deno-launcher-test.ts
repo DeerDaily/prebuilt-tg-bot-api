@@ -16,11 +16,16 @@ import { join, resolve } from "node:path";
 import process from "node:process";
 import type { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
-import { targetFor } from "../packages/launcher/src/binary.ts";
 import type { PackedPackage } from "./assemble.ts";
 import { command } from "./command.ts";
 import { testRegistry } from "./registry.ts";
-import { binaryName, targets } from "./targets.ts";
+import {
+  LAUNCHER_PACKAGE,
+  PACKAGE_SCOPE,
+  TARGETS,
+  targetById,
+  targetFor,
+} from "./targets.ts";
 
 interface ProcessResult {
   code: number;
@@ -411,17 +416,17 @@ try {
   const tarballs = join(root, "tarballs");
   await mkdir(tarballs);
   const packages: PackedPackage[] = [];
-  const hostTarget = targetFor(process.platform, process.arch);
+  const hostTarget = targetById(targetFor(process.platform, process.arch));
 
-  for (const target of targets) {
-    const stage = join(root, `pkg-${target}`);
+  for (const target of TARGETS) {
+    const stage = join(root, `pkg-${target.id}`);
     await mkdir(join(stage, "bin"), { recursive: true });
     await copyFile(
-      `packages/binaries/${target}/package.json`,
+      `packages/binaries/${target.id}/package.json`,
       join(stage, "package.json"),
     );
-    const binPath = join(stage, "bin", binaryName(target));
-    if (target === "win32-x64") {
+    const binPath = join(stage, "bin", target.binaryName);
+    if (target.os === "win32") {
       if (process.platform === "win32") {
         const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
         await copyFile(join(systemRoot, "System32", "hostname.exe"), binPath);
@@ -451,13 +456,13 @@ try {
     const manifest = JSON.parse(
       await readFile(join(stage, "package.json"), "utf8"),
     );
-    const [info] = JSON.parse(
+    const info = JSON.parse(
       await command(
         "npm",
         ["pack", "--ignore-scripts", "--json", "--pack-destination", tarballs],
         { cwd: stage },
       ),
-    );
+    )[manifest.name];
     packages.push({
       name: manifest.name,
       version: manifest.version,
@@ -470,13 +475,13 @@ try {
   const launcherManifest = JSON.parse(
     await readFile("dist/npm-launcher/package.json", "utf8"),
   );
-  const [launcherInfo] = JSON.parse(
+  const launcherInfo = JSON.parse(
     await command(
       "npm",
       ["pack", "--ignore-scripts", "--json", "--pack-destination", tarballs],
       { cwd: resolve("dist/npm-launcher") },
     ),
-  );
+  )[launcherManifest.name];
   packages.push({
     name: launcherManifest.name,
     version: launcherManifest.version,
@@ -497,7 +502,7 @@ try {
     await writeFile(join(consumer, "deno.json"), "{}\n");
     await writeFile(
       join(consumer, ".npmrc"),
-      `@deerdaily:registry=http://127.0.0.1:${registry.port}/\n`,
+      `${PACKAGE_SCOPE}:registry=http://127.0.0.1:${registry.port}/\n`,
     );
 
     // Documented CLI command with TELEGRAM_BOT_API_BINARY unset and --no-prompt.
@@ -508,7 +513,7 @@ try {
         "--allow-read",
         "--allow-env",
         "--allow-run",
-        `npm:@deerdaily/bot-api@${launcherManifest.version}`,
+        `npm:${LAUNCHER_PACKAGE}@${launcherManifest.version}`,
         ...(process.platform === "win32" ? [] : ["--help"]),
       ],
       { cwd: consumer, denoDir },
@@ -522,7 +527,7 @@ try {
     }
     assert.deepEqual(
       downloaded,
-      new Set(["@deerdaily/bot-api", `@deerdaily/bot-api-${hostTarget}`]),
+      new Set([LAUNCHER_PACKAGE, hostTarget.packageName]),
       "Deno should download only the launcher and matching platform package",
     );
 
@@ -533,7 +538,7 @@ try {
       await writeFile(
         npmApiScript,
         [
-          `import { startBotApiServer } from "npm:@deerdaily/bot-api@${launcherManifest.version}";`,
+          `import { startBotApiServer } from "npm:${LAUNCHER_PACKAGE}@${launcherManifest.version}";`,
           `if (typeof startBotApiServer !== "function") throw new Error("Expected startBotApiServer");`,
           `console.log("npm-api-import-ok");`,
           "",
@@ -558,7 +563,7 @@ try {
       await writeFile(
         npmApiScript,
         [
-          `import { startBotApiServer } from "npm:@deerdaily/bot-api@${launcherManifest.version}";`,
+          `import { startBotApiServer } from "npm:${LAUNCHER_PACKAGE}@${launcherManifest.version}";`,
           `const server = startBotApiServer({`,
           `  apiId: 123,`,
           `  apiHash: "test",`,
@@ -593,7 +598,7 @@ try {
     }
 
     console.log(
-      `Validated Deno CLI, programmatic API, minimal --no-prompt permissions, and npm: package resolution for ${hostTarget}`,
+      `Validated Deno CLI, programmatic API, minimal --no-prompt permissions, and npm: package resolution for ${hostTarget.id}`,
     );
   } finally {
     await registry.shutdown();

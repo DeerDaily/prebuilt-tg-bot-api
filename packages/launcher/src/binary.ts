@@ -2,31 +2,18 @@ import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import process from "node:process";
+import { targetById, targetFor } from "./targets.ts";
 
 const require = createRequire(import.meta.url);
 
-/** Return the npm platform suffix, rejecting unsupported combinations. */
-export function targetFor(platform: string, arch: string): string {
-  if (platform === "linux" && (arch === "x64" || arch === "arm64")) {
-    return `${platform}-${arch}`;
-  }
-  if (platform === "darwin" && arch === "arm64") return "darwin-arm64";
-  if (platform === "win32" && arch === "x64") return "win32-x64";
-  throw new Error(
-    `Unsupported Telegram Bot API target: ${platform}-${arch}. Set TELEGRAM_BOT_API_BINARY to a custom build.`,
-  );
-}
-
 /** Resolve the installed optional package. Never downloads or runs install scripts. */
 export function resolveBinaryPath(): string {
-  const name = `@deerdaily/bot-api-${targetFor(process.platform, process.arch)}`;
-  const executable =
-    process.platform === "win32" ? "telegram-bot-api.exe" : "telegram-bot-api";
+  const target = targetById(targetFor(process.platform, process.arch));
   try {
     const binary = join(
-      dirname(require.resolve(`${name}/package.json`)),
+      dirname(require.resolve(`${target.packageName}/package.json`)),
       "bin",
-      executable,
+      target.binaryName,
     );
     if (!existsSync(binary)) throw new Error(`Missing executable: ${binary}`);
     return binary;
@@ -34,7 +21,7 @@ export function resolveBinaryPath(): string {
     // Preserve Deno permission errors instead of masking them as missing packages.
     if (cause instanceof Error && cause.name === "NotCapable") throw cause;
     throw new Error(
-      `Cannot resolve ${name}. Install optional dependencies (do not use --omit=optional), or set TELEGRAM_BOT_API_BINARY.`,
+      `Cannot resolve ${target.packageName}. Install optional dependencies (do not use --omit=optional), or set TELEGRAM_BOT_API_BINARY.`,
       { cause },
     );
   }

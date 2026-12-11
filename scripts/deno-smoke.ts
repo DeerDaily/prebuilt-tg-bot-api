@@ -8,6 +8,7 @@ import { join } from "node:path";
 import process from "node:process";
 import type { PackedPackage } from "./assemble.ts";
 import { testRegistry } from "./registry.ts";
+import { LAUNCHER_PACKAGE, PACKAGE_SCOPE, targetById } from "./targets.ts";
 
 interface ProcessResult {
   code: number;
@@ -79,8 +80,9 @@ async function unusedPort(): Promise<number> {
 if (process.env.CI !== "true") {
   throw new Error("Native smoke tests are CI-only");
 }
-const target = process.env.BOT_API_TEST_TARGET;
-assert.ok(target, "BOT_API_TEST_TARGET must be set");
+const targetEnv = process.env.BOT_API_TEST_TARGET;
+assert.ok(targetEnv, "BOT_API_TEST_TARGET must be set");
+const target = targetById(targetEnv);
 const pin = JSON.parse(await readFile("upstream.json", "utf8")) as {
   version: string;
 };
@@ -105,7 +107,7 @@ try {
     await writeFile(join(consumer, "deno.json"), "{}\n");
     await writeFile(
       join(consumer, ".npmrc"),
-      `@deerdaily:registry=http://127.0.0.1:${registry.port}/\n`,
+      `${PACKAGE_SCOPE}:registry=http://127.0.0.1:${registry.port}/\n`,
     );
 
     // 1. CLI via npm: specifier with TELEGRAM_BOT_API_BINARY unset and --no-prompt.
@@ -116,7 +118,7 @@ try {
         "--allow-read",
         "--allow-env",
         "--allow-run",
-        `npm:@deerdaily/bot-api@${launcher.version}`,
+        `npm:${LAUNCHER_PACKAGE}@${launcher.version}`,
         "--help",
       ],
       consumer,
@@ -128,7 +130,7 @@ try {
     assert.match(helpOutput, /--api-id/);
     assert.deepEqual(
       downloaded,
-      new Set(["@deerdaily/bot-api", `@deerdaily/bot-api-${target}`]),
+      new Set([LAUNCHER_PACKAGE, target.packageName]),
       "Deno should download only the launcher and matching platform package",
     );
 
@@ -137,7 +139,7 @@ try {
     await writeFile(
       scriptPath,
       [
-        `import { startBotApiServer } from "npm:@deerdaily/bot-api@${launcher.version}";`,
+        `import { startBotApiServer } from "npm:${LAUNCHER_PACKAGE}@${launcher.version}";`,
         "const [portText, dir] = Deno.args;",
         "const port = Number(portText);",
         "const server = startBotApiServer({",
@@ -205,7 +207,7 @@ try {
       }
     }
 
-    console.log(`Deno smoke passed: ${target}, binary ${pin.version}`);
+    console.log(`Deno smoke passed: ${target.id}, binary ${pin.version}`);
   } finally {
     await registry.shutdown();
   }

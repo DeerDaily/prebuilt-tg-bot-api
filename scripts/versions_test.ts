@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { bump, validatePin } from "./bump-upstream.ts";
 import { checkVersions } from "./check-versions.ts";
-import { targets } from "./targets.ts";
+import { TARGETS } from "./targets.ts";
 import { validateVersionAdvance, versionParts } from "./versions.ts";
 
 test("release metadata and launcher dependency pin stay in sync", () =>
@@ -42,9 +42,8 @@ test("version advancement rejects rollback while preserving release rebuilds", (
 
 const bumpFiles = [
   "upstream.json",
-  "packages/launcher/src/binary.ts",
   "packages/launcher/package.json",
-  ...targets.map((target) => `packages/binaries/${target}/package.json`),
+  ...TARGETS.map((target) => `packages/binaries/${target.id}/package.json`),
 ];
 
 async function bumpFixture() {
@@ -72,12 +71,12 @@ async function snapshot(root: string): Promise<string[]> {
   );
 }
 
-test("a missing binary resolver prefix or launcher optional pin leaves every bump file untouched", async () => {
+test("a mismatched binary package name or launcher optional pin leaves every bump file untouched", async () => {
   for (const [file, find, replace] of [
     [
-      "packages/launcher/src/binary.ts",
-      "@deerdaily/bot-api-",
-      "@invalid/missing-",
+      "packages/binaries/linux-x64/package.json",
+      '"@deerdaily/bot-api-linux-x64"',
+      '"@invalid/missing"',
     ],
     [
       "packages/launcher/package.json",
@@ -110,9 +109,9 @@ test("a bump updates launcher metadata and validates even the no-op path", async
     await bump("b".repeat(40), version, tag, root);
     await checkVersions(root);
     const afterLauncher = JSON.parse(await fs.readFile(launcherPath, "utf8"));
-    for (const target of targets) {
+    for (const target of TARGETS) {
       assert.equal(
-        afterLauncher.optionalDependencies[`@deerdaily/bot-api-${target}`],
+        afterLauncher.optionalDependencies[`@deerdaily/bot-api-${target.id}`],
         version,
       );
     }
@@ -122,7 +121,7 @@ test("a bump updates launcher metadata and validates even the no-op path", async
     assert.deepEqual(await snapshot(root), once);
     const targetPath = join(
       root,
-      `packages/binaries/${targets[0]}/package.json`,
+      `packages/binaries/${TARGETS[0].id}/package.json`,
     );
     const targetManifest = JSON.parse(await fs.readFile(targetPath, "utf8"));
     targetManifest.version = "9.0.0";

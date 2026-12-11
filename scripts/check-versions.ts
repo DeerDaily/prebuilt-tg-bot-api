@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, extname, join } from "node:path";
 import { isMain } from "./command.ts";
-import { targets } from "./targets.ts";
+import { LAUNCHER_PACKAGE, PACKAGE_SCOPE, TARGETS } from "./targets.ts";
 import { binaryVersionPattern } from "./versions.ts";
 
 export async function checkVersions(root = "."): Promise<void> {
@@ -11,8 +11,15 @@ export async function checkVersions(root = "."): Promise<void> {
   const pin = await read("upstream.json");
   assert.match(pin.version, binaryVersionPattern);
   assert.match(pin.ref, /^[a-f0-9]{40}$/);
+  assert.match(PACKAGE_SCOPE, /^@[^/]+$/);
+  assert.ok(LAUNCHER_PACKAGE.startsWith(`${PACKAGE_SCOPE}/`));
+  assert.equal(
+    new Set(TARGETS.map((target) => target.id)).size,
+    TARGETS.length,
+    "Target ids must be unique",
+  );
   const launcher = await read("packages/launcher/package.json");
-  assert.equal(launcher.name, "@deerdaily/bot-api");
+  assert.equal(launcher.name, LAUNCHER_PACKAGE);
   assert.equal(
     launcher.dependencies,
     undefined,
@@ -23,32 +30,29 @@ export async function checkVersions(root = "."): Promise<void> {
       typeof launcher.optionalDependencies === "object",
     "Launcher package.json must declare optionalDependencies",
   );
-  assert.equal(
-    Object.keys(launcher.optionalDependencies).length,
-    targets.length,
+  assert.deepEqual(
+    new Set(Object.keys(launcher.optionalDependencies)),
+    new Set(TARGETS.map((target) => target.packageName)),
+    "Launcher package.json optionalDependencies must match the supported targets",
   );
-  for (const target of targets) {
-    const pkg = await read(`packages/binaries/${target}/package.json`);
-    assert.equal(pkg.name, `@deerdaily/bot-api-${target}`);
+  for (const target of TARGETS) {
+    assert.equal(target.id, `${target.os}-${target.cpu}`);
+    assert.equal(target.packageName, `${LAUNCHER_PACKAGE}-${target.id}`);
+    const ext = extname(target.binaryName);
+    const stem = basename(target.binaryName, ext);
+    assert.equal(target.releaseAssetName, `${stem}-${target.id}${ext}`);
+    const pkg = await read(`packages/binaries/${target.id}/package.json`);
+    assert.equal(pkg.name, target.packageName);
     assert.equal(pkg.version, pin.version);
     assert.equal(
       launcher.optionalDependencies[pkg.name],
       pin.version,
       `Launcher package.json must pin ${pkg.name}@${pin.version}`,
     );
-    const [os, cpu] = target.split("-");
-    assert.deepEqual(pkg.os, [os]);
-    assert.deepEqual(pkg.cpu, [cpu]);
+    assert.deepEqual(pkg.os, [target.os]);
+    assert.deepEqual(pkg.cpu, [target.cpu]);
     assert.equal(pkg.libc, undefined);
   }
-  const binarySource = await readFile(
-    join(root, "packages/launcher/src/binary.ts"),
-    "utf8",
-  );
-  assert.ok(
-    binarySource.includes("@deerdaily/bot-api-"),
-    "Launcher binary resolver is missing the @deerdaily/bot-api- package prefix",
-  );
   console.log(`Binary packages and launcher pins agree: ${pin.version}`);
 }
 if (isMain(import.meta.url)) await checkVersions();

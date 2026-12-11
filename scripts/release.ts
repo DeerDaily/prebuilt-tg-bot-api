@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import process from "node:process";
 import { gzipSync } from "node:zlib";
-import { targets } from "./targets.ts";
+import { TARGETS } from "./targets.ts";
 import { binaryVersionPattern } from "./versions.ts";
 
 export const repository = "DeerDaily/prebuilt-tg-bot-api";
@@ -49,7 +49,7 @@ export interface GitHubRelease {
 }
 
 export function binaryPackageNames(): string[] {
-  return targets.map((target) => `@deerdaily/bot-api-${target}`);
+  return TARGETS.map((target) => target.packageName);
 }
 
 export function distTagFor(version: string): "latest" | "build" {

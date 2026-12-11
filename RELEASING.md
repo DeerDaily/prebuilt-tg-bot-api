@@ -20,8 +20,7 @@ four native platform packages (`bot-api-linux-x64`, `bot-api-linux-arm64`,
 `bot-api-darwin-arm64`, `bot-api-win32-x64`) and the launcher (`bot-api`).
 `@deerdaily/bot-api-binaries` has been retired.
 
-Use Node 24 and npm 11.19.0 (staging requires at least 11.15.0) after an
-interactive `npm login` with account 2FA:
+Use Node 24 and npm 12 after an interactive `npm login` with account 2FA:
 
 1. **Update the four binary Trusted Publishers to `build-binaries.yml`** with
    owner `DeerDaily`, repository `prebuilt-tg-bot-api`, **no GitHub environment
@@ -122,7 +121,7 @@ Pipeline stages:
    linkage, runs Node install + `--help` + HTTP smoke, runs Deno `npm:` CLI and
    `startBotApiServer()` smoke (`--no-prompt`, `TELEGRAM_BOT_API_BINARY` unset),
    and runs Alpine/musl smoke for Linux targets.
-3. **`stage` (`ubuntu-24.04`, `npm@11.19.0`, OIDC):**
+3. **`stage` (`ubuntu-24.04`, `npm@12`, OIDC):**
    - Assembles the four platform packages from `native-*` artifacts and verifies
      versions and tarball hashes.
    - For each package, checks the npm registry, distinguishing confirmed-absent

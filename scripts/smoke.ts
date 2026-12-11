@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import process from "node:process";
 import { type CommandOptions, command } from "./command.ts";
 import { testRegistry } from "./registry.ts";
-import { binaryName } from "./targets.ts";
+import { LAUNCHER_PACKAGE, PACKAGE_SCOPE, targetById } from "./targets.ts";
 
 function help(
   program: string,
@@ -43,15 +43,16 @@ function help(
 if (process.env.CI !== "true") {
   throw new Error("Native smoke tests are CI-only");
 }
-const target = process.env.BOT_API_TEST_TARGET;
-assert.ok(target, "BOT_API_TEST_TARGET must be set");
+const targetEnv = process.env.BOT_API_TEST_TARGET;
+assert.ok(targetEnv, "BOT_API_TEST_TARGET must be set");
+const target = targetById(targetEnv);
 const pin = JSON.parse(await readFile("upstream.json", "utf8"));
 const launcher = JSON.parse(
   await readFile("packages/launcher/package.json", "utf8"),
 );
 const packages = JSON.parse(await readFile("dist/packages.json", "utf8"));
 const registry = await testRegistry(packages);
-const directory = resolve(`dist/smoke-${target}`);
+const directory = resolve(`dist/smoke-${target.id}`);
 await mkdir(directory, { recursive: true });
 const registryUrl = `http://127.0.0.1:${registry.port}/`;
 const npmrc = join(directory, ".npmrc");
@@ -63,7 +64,7 @@ const env = {
 try {
   await writeFile(
     npmrc,
-    `registry=${registryUrl}\n@deerdaily:registry=${registryUrl}\n`,
+    `registry=${registryUrl}\n${PACKAGE_SCOPE}:registry=${registryUrl}\n`,
   );
   await writeFile(
     join(directory, "package.json"),
@@ -76,23 +77,23 @@ try {
       "--ignore-scripts",
       "--no-audit",
       "--no-fund",
-      `@deerdaily/bot-api@${launcher.version}`,
+      `${LAUNCHER_PACKAGE}@${launcher.version}`,
     ],
     { cwd: directory, env },
   );
-  const installed = join(directory, "node_modules/@deerdaily/bot-api/cli.js");
+  const installed = join(directory, "node_modules", LAUNCHER_PACKAGE, "cli.js");
   await help(process.execPath, [installed, "--help"], { env });
   // Serve HTTP from the real binary; TELEGRAM_API_* secrets, when present,
   // are inherited and add a credentialed request.
   const binary = resolve(
-    `packages/binaries/${target}/bin/${binaryName(target)}`,
+    `packages/binaries/${target.id}/bin/${target.binaryName}`,
   );
   console.log(
     await command(process.execPath, ["scripts/http-smoke.ts"], {
       env: { TELEGRAM_BOT_API_BINARY: binary },
     }),
   );
-  console.log(`Smoke passed: ${target}, binary ${pin.version}`);
+  console.log(`Smoke passed: ${target.id}, binary ${pin.version}`);
 } finally {
   await registry.shutdown();
 }

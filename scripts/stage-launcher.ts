@@ -17,7 +17,7 @@ import {
   stagePackages,
   verifyTarball,
 } from "./release.ts";
-import { targets } from "./targets.ts";
+import { LAUNCHER_PACKAGE, TARGETS } from "./targets.ts";
 
 const summaryPath = "dist/stage-summary.md";
 
@@ -56,11 +56,10 @@ async function main(): Promise<void> {
     version: string;
     optionalDependencies?: Record<string, string>;
   };
-  assert.equal(manifest.name, "@deerdaily/bot-api");
+  assert.equal(manifest.name, LAUNCHER_PACKAGE);
   const binaryVersions = new Set(
-    targets.map(
-      (target) =>
-        manifest.optionalDependencies?.[`@deerdaily/bot-api-${target}`],
+    TARGETS.map(
+      (target) => manifest.optionalDependencies?.[target.packageName],
     ),
   );
   assert.equal(
@@ -76,16 +75,18 @@ async function main(): Promise<void> {
   );
 
   await mkdir("dist/packages", { recursive: true });
-  const [info] = JSON.parse(
-    await command("npm", [
-      "pack",
-      "./dist/npm-launcher",
-      "--ignore-scripts",
-      "--json",
-      "--pack-destination",
-      resolve("dist/packages"),
-    ]),
-  ) as Array<{ filename: string; integrity: string }>;
+  const info = (
+    JSON.parse(
+      await command("npm", [
+        "pack",
+        "./dist/npm-launcher",
+        "--ignore-scripts",
+        "--json",
+        "--pack-destination",
+        resolve("dist/packages"),
+      ]),
+    ) as Record<string, { filename: string; integrity: string }>
+  )[manifest.name];
   const bytes = await readFile(`dist/packages/${info.filename}`);
   const digest = hashes(bytes);
   assert.equal(digest.integrity, info.integrity);

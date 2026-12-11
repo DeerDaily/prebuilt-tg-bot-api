@@ -4,7 +4,7 @@ import { join } from "node:path";
 import process from "node:process";
 import { checkVersions } from "./check-versions.ts";
 import { isMain } from "./command.ts";
-import { targets } from "./targets.ts";
+import { TARGETS } from "./targets.ts";
 import { validateVersionAdvance, versionParts } from "./versions.ts";
 
 export function validatePin(
@@ -59,17 +59,17 @@ export async function bump(
   const launcher = await read("packages/launcher/package.json");
   assert.equal(
     Object.keys(launcher.optionalDependencies ?? {}).length,
-    targets.length,
+    TARGETS.length,
     "Launcher package.json optionalDependencies must match the supported targets",
   );
-  for (const target of targets) {
-    const name = `@deerdaily/bot-api-${target}`;
+  for (const target of TARGETS) {
+    const name = target.packageName;
     assert.equal(
       launcher.optionalDependencies?.[name],
       pin.version,
       `Launcher package.json does not contain the old ${name} pin`,
     );
-    const path = `packages/binaries/${target}/package.json`;
+    const path = `packages/binaries/${target.id}/package.json`;
     const manifest = await read(path);
     manifest.version = version;
     update(path, manifest);

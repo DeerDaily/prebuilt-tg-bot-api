@@ -11,11 +11,17 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { targetFor } from "../packages/launcher/src/binary.ts";
 import type { PackedPackage } from "./assemble.ts";
 import { command } from "./command.ts";
 import { testRegistry } from "./registry.ts";
-import { targets } from "./targets.ts";
+import {
+  LAUNCHER_PACKAGE,
+  PACKAGE_SCOPE,
+  TARGETS,
+  type Target,
+  targetById,
+  targetFor,
+} from "./targets.ts";
 
 // Validate the npm launcher's dependency graph and optional-dependency
 // platform filtering before registry setup, using JS-only package fixtures.
@@ -27,23 +33,23 @@ const tarballs = join(temporary, "tarballs");
 await mkdir(tarballs);
 try {
   const packages: PackedPackage[] = [];
-  for (const target of targets) {
-    const stage = join(temporary, target);
+  for (const target of TARGETS) {
+    const stage = join(temporary, target.id);
     await mkdir(stage);
     await copyFile(
-      `packages/binaries/${target}/package.json`,
+      `packages/binaries/${target.id}/package.json`,
       join(stage, "package.json"),
     );
     const manifest = JSON.parse(
       await readFile(join(stage, "package.json"), "utf8"),
     );
-    const [info] = JSON.parse(
+    const info = JSON.parse(
       await command(
         "npm",
         ["pack", "--ignore-scripts", "--json", "--pack-destination", tarballs],
         { cwd: stage },
       ),
-    );
+    )[manifest.name];
     packages.push({
       name: manifest.name,
       version: manifest.version,
@@ -69,17 +75,17 @@ try {
   assert.deepEqual(
     launcherManifest.optionalDependencies,
     Object.fromEntries(
-      targets.map((target) => [`@deerdaily/bot-api-${target}`, pin.version]),
+      TARGETS.map((target) => [target.packageName, pin.version]),
     ),
     "Built npm launcher optionalDependencies must match the supported targets and upstream.json version",
   );
-  const [launcherInfo] = JSON.parse(
+  const launcherInfo = JSON.parse(
     await command(
       "npm",
       ["pack", "--ignore-scripts", "--json", "--pack-destination", tarballs],
       { cwd: resolve("dist/npm-launcher") },
     ),
-  );
+  )[launcherManifest.name];
   packages.push({
     name: launcherManifest.name,
     version: launcherManifest.version,
@@ -97,7 +103,10 @@ try {
     const consumer = join(temporary, "consumer");
     const npmrc = join(consumer, ".npmrc");
     await mkdir(consumer);
-    await writeFile(npmrc, `registry=${url}\n@deerdaily:registry=${url}\n`);
+    await writeFile(
+      npmrc,
+      `registry=${url}\n${PACKAGE_SCOPE}:registry=${url}\n`,
+    );
     await writeFile(
       join(consumer, "package.json"),
       JSON.stringify({ private: true, type: "module" }),
@@ -114,22 +123,22 @@ try {
         "--ignore-scripts",
         "--no-audit",
         "--no-fund",
-        `@deerdaily/bot-api@${launcherManifest.version}`,
+        `${LAUNCHER_PACKAGE}@${launcherManifest.version}`,
       ],
       {
         cwd: consumer,
         env: npmEnv,
       },
     );
-    let hostTarget: string | undefined;
+    let hostTarget: Target | undefined;
     try {
       hostTarget = targetFor(process.platform, process.arch);
     } catch {
       // Unsupported hosts should install only the launcher.
     }
     const expected = new Set([
-      "@deerdaily/bot-api",
-      ...(hostTarget ? [`@deerdaily/bot-api-${hostTarget}`] : []),
+      LAUNCHER_PACKAGE,
+      ...(hostTarget ? [targetById(hostTarget).packageName] : []),
     ]);
     assert.deepEqual(
       downloaded,
@@ -150,7 +159,7 @@ try {
     );
     // Verify published declarations are self-contained without @types/node or
     // relative .ts import specifiers (works with skipLibCheck: false).
-    const packageRoot = join(consumer, "node_modules", "@deerdaily", "bot-api");
+    const packageRoot = join(consumer, "node_modules", LAUNCHER_PACKAGE);
     const entryDeclaration = await readFile(
       join(packageRoot, "mod.d.ts"),
       "utf8",

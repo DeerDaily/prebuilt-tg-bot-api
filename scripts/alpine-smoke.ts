@@ -8,9 +8,14 @@ import { pathToFileURL } from "node:url";
 import type { PackedPackage } from "./assemble.ts";
 import { command } from "./command.ts";
 import { testRegistry } from "./registry.ts";
+import { LAUNCHER_PACKAGE, PACKAGE_SCOPE, targetById } from "./targets.ts";
 
-const target = process.env.BOT_API_TEST_TARGET ?? "";
-assert.match(target, /^linux-(?:x64|arm64)$/);
+const target = targetById(process.env.BOT_API_TEST_TARGET ?? "");
+assert.equal(
+  target.os,
+  "linux",
+  `Alpine smoke requires a linux target, got ${target.id}`,
+);
 const launcher = JSON.parse(
   await readFile("packages/launcher/package.json", "utf8"),
 ) as { version: string };
@@ -28,7 +33,10 @@ try {
     const consumer = join(root, "consumer");
     const npmrc = join(consumer, ".npmrc");
     await mkdir(consumer);
-    await writeFile(npmrc, `registry=${url}\n@deerdaily:registry=${url}\n`);
+    await writeFile(
+      npmrc,
+      `registry=${url}\n${PACKAGE_SCOPE}:registry=${url}\n`,
+    );
     await writeFile(
       join(consumer, "package.json"),
       JSON.stringify({ private: true, type: "module" }),
@@ -40,7 +48,7 @@ try {
         "--ignore-scripts",
         "--no-audit",
         "--no-fund",
-        `@deerdaily/bot-api@${launcher.version}`,
+        `${LAUNCHER_PACKAGE}@${launcher.version}`,
       ],
       {
         cwd: consumer,
@@ -53,30 +61,32 @@ try {
     );
     assert.deepEqual(
       downloaded,
-      new Set(["@deerdaily/bot-api", `@deerdaily/bot-api-${target}`]),
+      new Set([LAUNCHER_PACKAGE, target.packageName]),
     );
-    const directory = join(consumer, "node_modules", "@deerdaily");
+    const launcherDir = join(consumer, "node_modules", LAUNCHER_PACKAGE);
     const resolver = (await import(
-      pathToFileURL(join(directory, "bot-api", "src", "binary.js")).href
+      pathToFileURL(join(launcherDir, "src", "binary.js")).href
     )) as {
-      targetFor(platform: string, arch: string): string;
       resolveBinaryPath(): string;
     };
-    assert.equal(resolver.targetFor(process.platform, process.arch), target);
     assert.equal(
       resolver.resolveBinaryPath(),
-      join(directory, `bot-api-${target}`, "bin", "telegram-bot-api"),
+      join(
+        consumer,
+        "node_modules",
+        target.packageName,
+        "bin",
+        target.binaryName,
+      ),
     );
     const result = spawnSync(
       process.execPath,
-      [join(directory, "bot-api", "cli.js"), "--help"],
+      [join(launcherDir, "cli.js"), "--help"],
       { encoding: "utf8" },
     );
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stdout + result.stderr, /Telegram Bot API server/);
-    console.log(
-      `Alpine installed, resolved, and ran @deerdaily/bot-api-${target}`,
-    );
+    console.log(`Alpine installed, resolved, and ran ${target.packageName}`);
   } finally {
     await registry.shutdown();
   }

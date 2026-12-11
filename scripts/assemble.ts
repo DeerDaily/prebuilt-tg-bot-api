@@ -11,7 +11,7 @@ import { join, resolve } from "node:path";
 import process from "node:process";
 import { checkVersions } from "./check-versions.ts";
 import { command, isMain } from "./command.ts";
-import { binaryName, targets } from "./targets.ts";
+import { TARGETS } from "./targets.ts";
 
 export interface PackedPackage {
   name: string;
@@ -33,15 +33,15 @@ export async function assemble(
   for (const entry of await readdir("licenses", { withFileTypes: true })) {
     if (entry.isFile()) licenses.push(entry.name);
   }
-  for (const target of targets) {
-    const binary = binaryName(target);
-    const source = `artifacts/native-${target}/${binary}`;
+  for (const target of TARGETS) {
+    const binary = target.binaryName;
+    const source = `artifacts/native-${target.id}/${binary}`;
     const bytes = await readFile(source);
     if (bytes.length < 100_000) {
       throw new Error(`Not a native server binary: ${source}`);
     }
-    const directory = `packages/binaries/${target}/bin`;
-    const notices = `packages/binaries/${target}/LICENSES`;
+    const directory = `packages/binaries/${target.id}/bin`;
+    const notices = `packages/binaries/${target.id}/LICENSES`;
     await mkdir(notices, { recursive: true });
     for (const license of licenses) {
       await copyFile(`licenses/${license}`, `${notices}/${license}`);
@@ -51,9 +51,7 @@ export async function assemble(
     if (process.platform !== "win32") {
       await chmod(`${directory}/${binary}`, 0o755);
     }
-    const asset = `telegram-bot-api-${target}${
-      target === "win32-x64" ? ".exe" : ""
-    }`;
+    const asset = target.releaseAssetName;
     await copyFile(source, `dist/release/${asset}`);
     checksums.push(
       `${createHash("sha256").update(bytes).digest("hex")}  ${asset}`,
@@ -69,7 +67,7 @@ export async function assemble(
   }
   const packed: PackedPackage[] = [];
   const directories = [
-    ...targets.map((target) => `packages/binaries/${target}`),
+    ...TARGETS.map((target) => `packages/binaries/${target.id}`),
     ...(includeLauncher ? ["dist/npm-launcher"] : []),
   ];
   for (const directory of directories) {
@@ -87,7 +85,7 @@ export async function assemble(
       ],
       { cwd: directory },
     );
-    const [info] = JSON.parse(output);
+    const info = JSON.parse(output)[manifest.name];
     packed.push({
       name: manifest.name,
       version: manifest.version,

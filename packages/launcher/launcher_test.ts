@@ -19,8 +19,8 @@ import type { Readable } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { argumentsFor, createServer, readinessHost } from "./src/api.ts";
-import { targetFor } from "./src/binary.ts";
 import { spawnServer } from "./src/process.ts";
+import { TARGETS, targetById, targetFor } from "./src/targets.ts";
 
 const fixture = fileURLToPath(new URL("./fixtures/server.ts", import.meta.url));
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -197,6 +197,48 @@ test("unsupported targets name the failing platform", () => {
   }
 });
 
+test("targetById returns descriptors and rejects unknown ids", () => {
+  const expected = [
+    {
+      id: "linux-x64",
+      os: "linux",
+      cpu: "x64",
+      packageName: "@deerdaily/bot-api-linux-x64",
+      binaryName: "telegram-bot-api",
+      releaseAssetName: "telegram-bot-api-linux-x64",
+    },
+    {
+      id: "linux-arm64",
+      os: "linux",
+      cpu: "arm64",
+      packageName: "@deerdaily/bot-api-linux-arm64",
+      binaryName: "telegram-bot-api",
+      releaseAssetName: "telegram-bot-api-linux-arm64",
+    },
+    {
+      id: "darwin-arm64",
+      os: "darwin",
+      cpu: "arm64",
+      packageName: "@deerdaily/bot-api-darwin-arm64",
+      binaryName: "telegram-bot-api",
+      releaseAssetName: "telegram-bot-api-darwin-arm64",
+    },
+    {
+      id: "win32-x64",
+      os: "win32",
+      cpu: "x64",
+      packageName: "@deerdaily/bot-api-win32-x64",
+      binaryName: "telegram-bot-api.exe",
+      releaseAssetName: "telegram-bot-api-win32-x64.exe",
+    },
+  ];
+  assert.deepEqual(TARGETS, expected);
+  for (const descriptor of expected) {
+    assert.deepEqual(targetById(descriptor.id), descriptor);
+  }
+  assert.throws(() => targetById("freebsd-x64"), /freebsd-x64/);
+});
+
 let hostTarget: string | undefined;
 try {
   hostTarget = targetFor(process.platform, process.arch);
@@ -231,12 +273,11 @@ test("resolves the installed platform binary and rejects missing ones", {
       }),
     );
     const binary = join(pkg, "bin", executable);
-    fs.copyFileSync(
-      new URL("./src/binary.ts", import.meta.url),
-      join(rootDir, "binary.ts"),
-    );
+    fs.cpSync(new URL("./src", import.meta.url), join(rootDir, "src"), {
+      recursive: true,
+    });
     const resolver = (await import(
-      pathToFileURL(join(rootDir, "binary.ts")).href
+      pathToFileURL(join(rootDir, "src", "binary.ts")).href
     )) as { resolveBinaryPath(): string };
 
     assert.throws(

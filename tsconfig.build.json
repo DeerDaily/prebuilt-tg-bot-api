@@ -9,13 +9,6 @@
     "rootDir": "packages/launcher",
     "outDir": "dist/npm-launcher"
   },
-  "include": [],
-  "files": [
-    "packages/launcher/cli.ts",
-    "packages/launcher/mod.ts",
-    "packages/launcher/src/api.ts",
-    "packages/launcher/src/binary.ts",
-    "packages/launcher/src/process.ts",
-    "packages/launcher/src/targets.ts"
-  ]
+  "include": ["packages/launcher/**/*.ts"],
+  "exclude": ["packages/launcher/**/*_test.ts", "packages/launcher/fixtures/**"]
 }

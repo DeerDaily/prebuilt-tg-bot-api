@@ -58,7 +58,7 @@ development workflow.
 | `upstream.json`      | Immutable upstream source pin and native package version.                         |
 | `licenses/`          | License texts bundled with native packages.                                       |
 
-Make launcher changes in the TypeScript source. `scripts/build-npm.mjs`
+Make launcher changes in the TypeScript source. `scripts/build-npm.ts`
 generates the Node package under `dist/npm-launcher/`; do not edit generated
 output. Keep the CLI's argument passthrough behavior separate from the API's
 named options.

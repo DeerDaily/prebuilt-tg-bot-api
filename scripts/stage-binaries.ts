@@ -1,17 +1,15 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import process from "node:process";
 import { assemble, type PackedPackage } from "./assemble.ts";
 import { command, isMain } from "./command.ts";
 import {
   assertMainReleaseContext,
   binaryPackageNames,
-  createDeterministicTarGz,
   distTagFor,
   formatStageSummary,
   type GitHubRelease,
-  hashes,
   lookupPublicVersion,
   planDraftRelease,
   registry,
@@ -137,23 +135,6 @@ async function main(): Promise<void> {
   };
 
   await assemble({ includeLauncher: false });
-  const licenseFiles: Record<string, Uint8Array> = {};
-  for (const entry of await readdir("dist/release/LICENSES", {
-    withFileTypes: true,
-  })) {
-    assert.ok(
-      entry.isFile(),
-      `Unexpected directory in dist/release/LICENSES: ${entry.name}`,
-    );
-    licenseFiles[entry.name] = await readFile(
-      `dist/release/LICENSES/${entry.name}`,
-    );
-  }
-  await writeFile(
-    "dist/release/LICENSES.tar.gz",
-    createDeterministicTarGz("LICENSES", licenseFiles),
-  );
-  await rm("dist/release/LICENSES", { recursive: true, force: true });
 
   const assets: Record<string, string> = {};
   for (const entry of await readdir("dist/release", { withFileTypes: true })) {
@@ -177,18 +158,15 @@ async function main(): Promise<void> {
       upstream.version,
       `${name} version must match upstream.json`,
     );
-    const bytes = await readFile(`dist/packages/${pkg.filename}`);
-    const digest = hashes(bytes);
-    assert.equal(digest.integrity, pkg.integrity);
     const staged: StagedPackage = {
       name: pkg.name,
       version: pkg.version,
       filename: pkg.filename,
-      integrity: digest.integrity,
-      shasum: digest.shasum,
+      integrity: pkg.integrity,
+      shasum: pkg.shasum,
       tag: distTagFor(pkg.version),
     };
-    verifyTarball(staged, bytes);
+    verifyTarball(staged, await readFile(`dist/packages/${staged.filename}`));
     packages.push(staged);
   }
 
@@ -196,6 +174,7 @@ async function main(): Promise<void> {
     dryRun,
     runUrl,
     lookup: lookupPublicVersion,
+    readTarball: (pkg) => readFile(`dist/packages/${pkg.filename}`),
     stage: (pkg) =>
       command("npm", [
         "stage",

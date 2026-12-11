@@ -579,8 +579,152 @@ test("ready fails fast when child exits during an in-flight probe", async () => 
 
 test("stopping aborts a pending readiness wait", async () => {
   const server = await mockServer(["--never-listen"]);
-  const ready = assert.rejects(server.ready(), /stopped|exited/);
+  const ready = assert.rejects(server.ready(), /stopped before readiness/);
   await server.stop();
+  await ready;
+});
+
+test("stop during ready rejects deterministically even when child exits synchronously", async () => {
+  let finish!: (code: number) => void;
+  const exited = new Promise<number>((resolve) => (finish = resolve));
+  let probeStarted!: () => void;
+  const probing = new Promise<void>((resolve) => (probeStarted = resolve));
+  const server = createServer(
+    { apiId: 1, apiHash: "test", readyTimeoutMs: 5_000 },
+    () => ({
+      child: { pid: 123 },
+      exited,
+      stop: () => {
+        finish(0);
+        return Promise.resolve();
+      },
+    }),
+    (_host, _port, signal) =>
+      new Promise<boolean>((resolve) => {
+        probeStarted();
+        signal.addEventListener("abort", () => resolve(false), { once: true });
+      }),
+  );
+  const ready = assert.rejects(server.ready(), /stopped before readiness/);
+  await probing;
+  await server.stop();
+  await ready;
+});
+
+test("stop before ready rejects ready with stopped error", async () => {
+  let finish!: (code: number) => void;
+  const exited = new Promise<number>((resolve) => (finish = resolve));
+  const server = createServer(
+    { apiId: 1, apiHash: "test", readyTimeoutMs: 5_000 },
+    () => ({
+      child: { pid: 123 },
+      exited,
+      stop: () => {
+        finish(0);
+        return Promise.resolve();
+      },
+    }),
+  );
+  await server.stop();
+  await assert.rejects(server.ready(), /stopped before readiness/);
+});
+
+test("stop after early child exit preserves the exit error", async () => {
+  let finish!: (code: number) => void;
+  const exited = new Promise<number>((resolve) => (finish = resolve));
+  const server = createServer(
+    { apiId: 1, apiHash: "test", readyTimeoutMs: 5_000 },
+    () => ({
+      child: { pid: 123 },
+      exited,
+      stop: () => Promise.resolve(),
+    }),
+  );
+  finish(23);
+  await exited;
+  await server.stop();
+  await assert.rejects(server.ready(), /code 23/);
+});
+
+test("stop during ready rejects ready promptly before delayed shutdown completes", async () => {
+  let finish!: (code: number) => void;
+  const exited = new Promise<number>((resolve) => (finish = resolve));
+  let probeStarted!: () => void;
+  const probing = new Promise<void>((resolve) => (probeStarted = resolve));
+  let stopSettled = false;
+  const server = createServer(
+    { apiId: 1, apiHash: "test", readyTimeoutMs: 5_000 },
+    () => ({
+      child: { pid: 123 },
+      exited,
+      stop: async () => {
+        await exited;
+        stopSettled = true;
+      },
+    }),
+    (_host, _port, signal) =>
+      new Promise<boolean>((resolve) => {
+        probeStarted();
+        signal.addEventListener("abort", () => resolve(false), { once: true });
+      }),
+  );
+  const ready = server.ready();
+  await probing;
+  const stopping = server.stop();
+  await assert.rejects(ready, /stopped before readiness/);
+  assert.equal(
+    stopSettled,
+    false,
+    "ready() should reject before delayed shutdown finishes",
+  );
+  finish(0);
+  await stopping;
+  assert.equal(stopSettled, true);
+});
+
+test("rejected spawn exit before stop preserves spawn error", async () => {
+  let fail!: (error: Error) => void;
+  const exited = new Promise<number>((_resolve, reject) => (fail = reject));
+  const server = createServer(
+    { apiId: 1, apiHash: "test", readyTimeoutMs: 5_000 },
+    () => ({
+      child: { pid: undefined },
+      exited,
+      stop: async () => {
+        await exited;
+      },
+    }),
+  );
+  fail(new Error("Unable to start Telegram Bot API: ENOENT"));
+  await exited.catch(() => {});
+  await assert.rejects(server.stop(), /Unable to start/);
+  await assert.rejects(server.ready(), /Unable to start/);
+});
+
+test("rejected spawn exit after stop keeps stopped readiness error while stop rejects", async () => {
+  let fail!: (error: Error) => void;
+  const exited = new Promise<number>((_resolve, reject) => (fail = reject));
+  let probeStarted!: () => void;
+  const probing = new Promise<void>((resolve) => (probeStarted = resolve));
+  const server = createServer(
+    { apiId: 1, apiHash: "test", readyTimeoutMs: 5_000 },
+    () => ({
+      child: { pid: undefined },
+      exited,
+      stop: async () => {
+        fail(new Error("Unable to start Telegram Bot API: ENOENT"));
+        await exited;
+      },
+    }),
+    (_host, _port, signal) =>
+      new Promise<boolean>((resolve) => {
+        probeStarted();
+        signal.addEventListener("abort", () => resolve(false), { once: true });
+      }),
+  );
+  const ready = assert.rejects(server.ready(), /stopped before readiness/);
+  await probing;
+  await assert.rejects(server.stop(), /Unable to start/);
   await ready;
 });
 

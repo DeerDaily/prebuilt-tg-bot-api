@@ -9,7 +9,6 @@ import {
   checkPinnedBinariesLive,
   distTagFor,
   formatStageSummary,
-  hashes,
   lookupPublicVersion,
   registry,
   type StagedPackage,
@@ -85,66 +84,57 @@ async function main(): Promise<void> {
         "--pack-destination",
         resolve("dist/packages"),
       ]),
-    ) as Record<string, { filename: string; integrity: string }>
+    ) as Record<string, { filename: string; integrity: string; shasum: string }>
   )[manifest.name];
-  const bytes = await readFile(`dist/packages/${info.filename}`);
-  const digest = hashes(bytes);
-  assert.equal(digest.integrity, info.integrity);
+  assert.ok(info, `Missing npm pack metadata for ${manifest.name}`);
+  assert.equal(
+    typeof info.filename,
+    "string",
+    `Missing filename from npm pack for ${manifest.name}`,
+  );
+  assert.equal(
+    typeof info.integrity,
+    "string",
+    `Missing integrity from npm pack for ${manifest.name}`,
+  );
+  assert.equal(
+    typeof info.shasum,
+    "string",
+    `Missing shasum from npm pack for ${manifest.name}`,
+  );
   const launcherPkg: StagedPackage = {
     name: manifest.name,
     version: manifest.version,
     filename: info.filename,
-    integrity: digest.integrity,
-    shasum: digest.shasum,
+    integrity: info.integrity,
+    shasum: info.shasum,
     tag: distTagFor(manifest.version),
   };
-  verifyTarball(launcherPkg, bytes);
+  verifyTarball(
+    launcherPkg,
+    await readFile(`dist/packages/${launcherPkg.filename}`),
+  );
 
-  const existing = await lookupPublicVersion(launcherPkg);
-  if (existing.status === "live") {
-    const matches = existing.data.dist.integrity === launcherPkg.integrity;
-    const detail = matches
-      ? "already live on npm (matching integrity; no-op)"
-      : "already live on npm (version unchanged; no-op — bump packages/launcher/package.json to release)";
-    await writeSummary(
-      commit,
-      dryRun,
-      [{ pkg: launcherPkg, status: "live", detail }],
-      [
-        `\`${launcherPkg.name}@${launcherPkg.version}\` is already live on npm. Exiting cleanly as a no-op.`,
-      ],
-    );
-    console.log(
-      `${launcherPkg.name}@${launcherPkg.version} is already live on npm; no-op.`,
-    );
-    return;
-  }
-
-  const binaries = await checkPinnedBinariesLive(binaryVersion);
-  if (!binaries.allLive) {
-    const missingList = binaries.missing
-      .map((item) => `\`${item}\``)
-      .join(", ");
-    await writeSummary(
-      commit,
-      dryRun,
-      [],
-      [
-        `Waiting for pinned binary packages (${binaryVersion}) to be live on npm before staging \`${launcherPkg.name}@${launcherPkg.version}\`.`,
-        `Missing from npm: ${missingList}.`,
-        "Approve the staged binary packages with npm 2FA, wait for npm propagation, then re-run `publish-launcher.yml`.",
-      ],
-    );
-    console.log(
-      `Pinned binary packages not yet live (${binaries.missing.join(", ")}); approve binaries first and re-run.`,
-    );
-    return;
-  }
-
+  let missingBinaries: string[] = [];
   const result = await stagePackages([launcherPkg], {
     dryRun,
     runUrl,
-    lookup: () => Promise.resolve({ status: "absent" }),
+    onLiveMismatch: "noop",
+    lookup: lookupPublicVersion,
+    beforeStage: async () => {
+      const binaries = await checkPinnedBinariesLive(binaryVersion);
+      if (binaries.allLive) return undefined;
+      missingBinaries = binaries.missing;
+      const missingList = binaries.missing
+        .map((item) => `\`${item}\``)
+        .join(", ");
+      return [
+        `Waiting for pinned binary packages (${binaryVersion}) to be live on npm before staging \`${launcherPkg.name}@${launcherPkg.version}\`.`,
+        `Missing from npm: ${missingList}.`,
+        "Approve the staged binary packages with npm 2FA, wait for npm propagation, then re-run `publish-launcher.yml`.",
+      ];
+    },
+    readTarball: (pkg) => readFile(`dist/packages/${pkg.filename}`),
     stage: (pkg) =>
       command("npm", [
         "stage",
@@ -168,6 +158,36 @@ async function main(): Promise<void> {
       `Staging stopped: ${result.error.message}`,
     ]);
     throw result.error;
+  }
+
+  if (result.blocked) {
+    await writeSummary(commit, dryRun, result.outcomes, result.blocked);
+    console.log(
+      `Pinned binary packages not yet live (${missingBinaries.join(", ")}); approve binaries first and re-run.`,
+    );
+    return;
+  }
+
+  if (
+    result.outcomes.length > 0 &&
+    result.outcomes.every((outcome) => outcome.status === "live")
+  ) {
+    const unchangedVersion = result.outcomes.some((outcome) =>
+      outcome.detail?.includes("version unchanged"),
+    );
+    const notes = [
+      `\`${launcherPkg.name}@${launcherPkg.version}\` is already live on npm. Exiting cleanly as a no-op.`,
+      ...(unchangedVersion
+        ? [
+            "Bump `packages/launcher/package.json` to release a new launcher version.",
+          ]
+        : []),
+    ];
+    await writeSummary(commit, dryRun, result.outcomes, notes);
+    console.log(
+      `${launcherPkg.name}@${launcherPkg.version} is already live on npm; no-op.`,
+    );
+    return;
   }
 
   if (dryRun) {

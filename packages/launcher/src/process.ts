@@ -40,7 +40,8 @@ const relayed = [
 ] as const;
 // Windows console events reach every process attached to the console.
 const consoleEvents = ["SIGINT", "SIGBREAK"] as const;
-const consoleGraceMs = 5_000;
+export const DEFAULT_STOP_TIMEOUT_MS = 5_000;
+const consoleGraceMs = DEFAULT_STOP_TIMEOUT_MS;
 
 /** Node timers overflow to 1ms above this range. Validate before signalling. */
 export function validateTimeout(value: number): void {
@@ -49,6 +50,15 @@ export function validateTimeout(value: number): void {
       "timeouts must be finite numbers between 0 and 2147483647ms",
     );
   }
+}
+
+export function normalizeTimeout(
+  value: number | undefined,
+  fallback: number,
+): number {
+  const resolved = value ?? fallback;
+  validateTimeout(resolved);
+  return resolved;
 }
 
 /** Shared lifecycle for the CLI and programmatic API. */
@@ -96,18 +106,20 @@ export function spawnServer(
       { cause: error },
     );
   }
-  let settled = false;
-  let quitSent = false;
+  let state: "running" | "stopping" | "exited" = "running";
   let shutdown: Promise<void> | undefined;
   let forceTimer: ReturnType<typeof setTimeout> | undefined;
   const signalChild = (signal: Signal) => {
-    if (settled) return;
+    if (state === "exited") return;
     try {
       // Windows has no deliverable termination signals; Node maps SIGKILL to
       // TerminateProcess.
       kill(windows ? "SIGKILL" : signal);
-      if (["SIGINT", "SIGTERM", "SIGQUIT", "SIGKILL"].includes(signal)) {
-        quitSent = true;
+      if (
+        state === "running" &&
+        ["SIGINT", "SIGTERM", "SIGQUIT", "SIGKILL"].includes(signal)
+      ) {
+        state = "stopping";
       }
     } catch (error) {
       // The child can exit between checking its status and sending the signal.
@@ -128,7 +140,7 @@ export function spawnServer(
       listeners.push([
         signal,
         () => {
-          quitSent = true; // The console has already delivered the quit event.
+          if (state === "running") state = "stopping"; // The console has already delivered the quit event.
           forceTimer ??= setTimeout(
             () => signalChild("SIGKILL"),
             consoleGraceMs,
@@ -146,7 +158,7 @@ export function spawnServer(
   }
   // If the host exits first, ask the server to shut down gracefully by itself.
   const onExit = () => {
-    if (!quitSent) signalChild("SIGTERM");
+    if (state === "running") signalChild("SIGTERM");
   };
   process.on("exit", onExit);
   const exited = wait
@@ -156,7 +168,7 @@ export function spawnServer(
       });
     })
     .finally(() => {
-      settled = true;
+      state = "exited";
       clearTimeout(forceTimer);
       for (const [signal, listener] of listeners) {
         process.off(signal, listener);
@@ -167,19 +179,26 @@ export function spawnServer(
   return {
     child: { pid },
     exited,
-    stop(timeoutMs = 5_000) {
+    stop(timeoutMs?: number) {
+      let resolvedTimeoutMs: number;
       try {
-        validateTimeout(timeoutMs);
+        resolvedTimeoutMs = normalizeTimeout(
+          timeoutMs,
+          DEFAULT_STOP_TIMEOUT_MS,
+        );
       } catch (error) {
         return Promise.reject(error);
       }
       shutdown ??= (async () => {
-        if (settled) {
+        if (state === "exited") {
           await exited;
           return;
         }
-        if (!quitSent) signalChild("SIGTERM");
-        const timer = setTimeout(() => signalChild("SIGKILL"), timeoutMs);
+        if (state === "running") signalChild("SIGTERM");
+        const timer = setTimeout(
+          () => signalChild("SIGKILL"),
+          resolvedTimeoutMs,
+        );
         try {
           await exited;
         } finally {

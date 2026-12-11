@@ -58,6 +58,7 @@ test("tarball verification and npm receipts reject changed bytes", () => {
   const pkg = binaryPackages()[0];
   verifyTarball(pkg, bytes);
   assert.throws(() => verifyTarball(pkg, new TextEncoder().encode("changed")));
+  assert.throws(() => verifyTarball({ ...pkg, shasum: "0".repeat(40) }, bytes));
   assert.equal(stageReceipt(receipt(pkg), pkg), stageId);
   assert.equal(stageReceipt(JSON.stringify({ ...pkg, stageId }), pkg), stageId);
   assert.throws(() =>
@@ -116,6 +117,7 @@ test("stagePackages preserves earlier stage IDs and SHA-512 integrities when a l
     dryRun: false,
     runUrl: "https://github.com/DeerDaily/prebuilt-tg-bot-api/actions/runs/42",
     lookup: () => Promise.resolve({ status: "absent" }),
+    readTarball: () => Promise.resolve(bytes),
     stage: (pkg) => {
       if (index === 2) {
         return Promise.reject(
@@ -162,6 +164,7 @@ test("stagePackages skips identical live versions, stops on integrity mismatch, 
   const liveResult = await stagePackages(packages, {
     dryRun: false,
     lookup: (pkg) => Promise.resolve(liveResponse(pkg)),
+    readTarball: () => Promise.resolve(bytes),
     stage: () => {
       stageCalls++;
       return Promise.reject(new Error("must not stage"));
@@ -174,6 +177,7 @@ test("stagePackages skips identical live versions, stops on integrity mismatch, 
   const mismatchResult = await stagePackages(packages, {
     dryRun: false,
     lookup: (pkg) => Promise.resolve(liveResponse(pkg, "sha512-different")),
+    readTarball: () => Promise.resolve(bytes),
     stage: () => {
       stageCalls++;
       return Promise.reject(new Error("must not stage"));
@@ -186,6 +190,7 @@ test("stagePackages skips identical live versions, stops on integrity mismatch, 
   const dryRunResult = await stagePackages(packages, {
     dryRun: true,
     lookup: () => Promise.resolve({ status: "absent" }),
+    readTarball: () => Promise.resolve(bytes),
     stage: () => {
       stageCalls++;
       return Promise.reject(new Error("must not stage in dry run"));
@@ -194,6 +199,128 @@ test("stagePackages skips identical live versions, stops on integrity mismatch, 
   assert.equal(dryRunResult.error, undefined);
   assert.equal(stageCalls, 0);
   assert.ok(dryRunResult.outcomes.every((item) => item.status === "dry-run"));
+});
+
+test("stagePackages verifies tarball bytes immediately before invoking stage", async () => {
+  const pkg = binaryPackages()[0];
+  let stageCalls = 0;
+
+  const tamperedResult = await stagePackages([pkg], {
+    dryRun: false,
+    lookup: () => Promise.resolve({ status: "absent" }),
+    readTarball: () =>
+      Promise.resolve(new TextEncoder().encode("tampered after pack")),
+    stage: () => {
+      stageCalls++;
+      return Promise.reject(new Error("must not stage tampered tarball"));
+    },
+  });
+  assert.ok(tamperedResult.error);
+  assert.match(tamperedResult.error.message, /Tarball changed/);
+  assert.equal(stageCalls, 0);
+  assert.equal(tamperedResult.outcomes.length, 1);
+  assert.equal(tamperedResult.outcomes[0].status, "error");
+
+  const shasumMismatchResult = await stagePackages(
+    [{ ...pkg, shasum: "0".repeat(40) }],
+    {
+      dryRun: false,
+      lookup: () => Promise.resolve({ status: "absent" }),
+      readTarball: () => Promise.resolve(bytes),
+      stage: () => {
+        stageCalls++;
+        return Promise.reject(new Error("must not stage on shasum mismatch"));
+      },
+    },
+  );
+  assert.ok(shasumMismatchResult.error);
+  assert.match(shasumMismatchResult.error.message, /Tarball changed/);
+  assert.equal(stageCalls, 0);
+});
+
+test("stagePackages supports noop on live integrity mismatch and beforeStage gating", async () => {
+  const packages = binaryPackages();
+  let stageCalls = 0;
+  let beforeStageCalls = 0;
+
+  const noopResult = await stagePackages([packages[0]], {
+    dryRun: false,
+    onLiveMismatch: "noop",
+    lookup: (pkg) => Promise.resolve(liveResponse(pkg, "sha512-different")),
+    readTarball: () => Promise.resolve(bytes),
+    beforeStage: () => {
+      beforeStageCalls++;
+      return Promise.resolve(undefined);
+    },
+    stage: () => {
+      stageCalls++;
+      return Promise.reject(new Error("must not stage"));
+    },
+  });
+  assert.equal(noopResult.error, undefined);
+  assert.equal(noopResult.blocked, undefined);
+  assert.equal(beforeStageCalls, 0);
+  assert.equal(stageCalls, 0);
+  assert.equal(noopResult.outcomes.length, 1);
+  assert.equal(noopResult.outcomes[0].status, "live");
+  assert.match(noopResult.outcomes[0].detail ?? "", /version unchanged; no-op/);
+
+  const blockedNotes = ["Waiting for pinned binaries."];
+  const blockedResult = await stagePackages([packages[0]], {
+    dryRun: true,
+    lookup: () => Promise.resolve({ status: "absent" }),
+    readTarball: () => Promise.resolve(bytes),
+    beforeStage: () => {
+      beforeStageCalls++;
+      return Promise.resolve(blockedNotes);
+    },
+    stage: () => {
+      stageCalls++;
+      return Promise.reject(new Error("must not stage"));
+    },
+  });
+  assert.equal(blockedResult.error, undefined);
+  assert.deepEqual(blockedResult.blocked, blockedNotes);
+  assert.deepEqual(blockedResult.outcomes, []);
+  assert.equal(beforeStageCalls, 1);
+  assert.equal(stageCalls, 0);
+
+  beforeStageCalls = 0;
+  const passThroughResult = await stagePackages(packages, {
+    dryRun: true,
+    lookup: () => Promise.resolve({ status: "absent" }),
+    readTarball: () => Promise.resolve(bytes),
+    beforeStage: () => {
+      beforeStageCalls++;
+      return Promise.resolve(undefined);
+    },
+    stage: () => {
+      stageCalls++;
+      return Promise.reject(new Error("must not stage"));
+    },
+  });
+  assert.equal(passThroughResult.error, undefined);
+  assert.equal(passThroughResult.blocked, undefined);
+  assert.equal(beforeStageCalls, 1);
+  assert.equal(passThroughResult.outcomes.length, packages.length);
+
+  const errorResult = await stagePackages([packages[0]], {
+    dryRun: false,
+    lookup: () => Promise.resolve({ status: "absent" }),
+    readTarball: () => Promise.resolve(bytes),
+    beforeStage: () => Promise.reject(new Error("HTTP 502")),
+    stage: () => {
+      stageCalls++;
+      return Promise.reject(new Error("must not stage"));
+    },
+  });
+  assert.ok(errorResult.error);
+  assert.match(errorResult.error.message, /HTTP 502/);
+  assert.equal(errorResult.outcomes.length, 1);
+  assert.equal(errorResult.outcomes[0].status, "error");
+  assert.equal(errorResult.outcomes[0].pkg.name, packages[0].name);
+  assert.match(errorResult.outcomes[0].detail ?? "", /HTTP 502/);
+  assert.equal(stageCalls, 0);
 });
 
 test("isPendingStageConflict recognizes 409/pending stage messages without false positives", () => {

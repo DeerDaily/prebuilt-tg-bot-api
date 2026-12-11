@@ -57,6 +57,7 @@ try {
       manifest,
       filename: info.filename,
       integrity: info.integrity,
+      shasum: info.shasum,
     });
   }
   const launcherManifest = JSON.parse(
@@ -93,6 +94,7 @@ try {
     manifest: launcherManifest,
     filename: launcherInfo.filename,
     integrity: launcherInfo.integrity,
+    shasum: launcherInfo.shasum,
   });
 
   const downloaded = new Set<string>();

@@ -538,6 +538,7 @@ try {
       manifest,
       filename: info.filename,
       integrity: info.integrity,
+      shasum: info.shasum,
     });
   }
 
@@ -557,6 +558,7 @@ try {
     manifest: launcherManifest,
     filename: launcherInfo.filename,
     integrity: launcherInfo.integrity,
+    shasum: launcherInfo.shasum,
   });
 
   const downloaded = new Set<string>();

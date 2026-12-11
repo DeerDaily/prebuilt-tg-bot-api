@@ -178,13 +178,36 @@ function killQuietly(
   }
 }
 
+function shQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+async function writePosixFixtureBinary(
+  binPath: string,
+  fixtureServer: string,
+): Promise<void> {
+  await writeFile(
+    binPath,
+    [
+      "#!/bin/sh",
+      'if [ "$1" = "--help" ]; then',
+      '  echo "Telegram Bot API server fixture"',
+      '  echo "  --api-id <arg>"',
+      "  exit 0",
+      "fi",
+      `exec ${shQuote(process.execPath)} ${shQuote(fixtureServer)} "$@"`,
+      "",
+    ].join("\n"),
+  );
+  if (process.platform !== "win32") {
+    await chmod(binPath, 0o755);
+  }
+}
+
 const root = await mkdtemp(join(tmpdir(), "bot-api-deno-ci-"));
 try {
   const cliJs = resolve("dist/npm-launcher/cli.js");
-  const apiJsUrl = pathToFileURL(resolve("dist/npm-launcher/src/api.js")).href;
-  const processJsUrl = pathToFileURL(
-    resolve("dist/npm-launcher/src/process.js"),
-  ).href;
+  const modJsUrl = pathToFileURL(resolve("dist/npm-launcher/mod.js")).href;
   const fixtureServer = resolve("packages/launcher/fixtures/server.ts");
   const denoDirFixture = join(root, "deno-dir-fixture");
   const fixtureCwd = join(root, "fixture-cwd");
@@ -226,108 +249,171 @@ try {
   assert.equal(cliResult.stderr.trim(), "stderr-marker");
 
   // 2. Built API with fixture server and minimal documented Deno API permissions.
-  const apiPort = await unusedPort();
-  const builtApiScript = join(fixtureCwd, "built-api.ts");
-  await writeFile(
-    builtApiScript,
-    [
-      `import { createServer } from ${JSON.stringify(apiJsUrl)};`,
-      `import { spawnServer } from ${JSON.stringify(processJsUrl)};`,
-      `const port = ${apiPort};`,
-      `const server = createServer(`,
-      `  { apiId: 123, apiHash: "test", port, readyTimeoutMs: 5000, stopTimeoutMs: 200 },`,
-      `  (flags) => spawnServer([${JSON.stringify(fixtureServer)}, ...flags]),`,
-      `);`,
-      `try {`,
-      `  await server.ready();`,
-      `  if (!server.pid || server.pid <= 0) throw new Error("Missing server pid");`,
-      `  console.log("built-api-ok");`,
-      `} finally {`,
-      `  await server.stop();`,
-      `}`,
-      "",
-    ].join("\n"),
-  );
-  const builtApiResult = await runDeno(
-    [
-      "run",
-      "--no-prompt",
-      "--allow-read",
-      "--allow-env",
-      "--allow-run",
-      `--allow-net=127.0.0.1:${apiPort}`,
+  if (process.platform !== "win32") {
+    const fixtureBinary = join(root, "fixture-bot-api");
+    await writePosixFixtureBinary(fixtureBinary, fixtureServer);
+    const apiPort = await unusedPort();
+    const builtApiScript = join(fixtureCwd, "built-api.ts");
+    await writeFile(
       builtApiScript,
-    ],
-    {
-      cwd: fixtureCwd,
-      denoDir: denoDirFixture,
-      binaryOverride: process.execPath,
-    },
-  );
-  assert.equal(
-    builtApiResult.code,
-    0,
-    builtApiResult.stdout + builtApiResult.stderr,
-  );
-  assert.equal(builtApiResult.stdout.trim(), "built-api-ok");
+      [
+        `import { startBotApiServer } from ${JSON.stringify(modJsUrl)};`,
+        `const server = startBotApiServer({`,
+        `  apiId: 123,`,
+        `  apiHash: "test",`,
+        `  port: ${apiPort},`,
+        `  readyTimeoutMs: 5000,`,
+        `  stopTimeoutMs: 200,`,
+        `});`,
+        `try {`,
+        `  await server.ready();`,
+        `  if (!server.pid || server.pid <= 0) throw new Error("Missing server pid");`,
+        `  console.log("built-api-ok");`,
+        `} finally {`,
+        `  await server.stop();`,
+        `}`,
+        "",
+      ].join("\n"),
+    );
+    const builtApiResult = await runDeno(
+      [
+        "run",
+        "--no-prompt",
+        "--allow-read",
+        "--allow-env",
+        "--allow-run",
+        `--allow-net=127.0.0.1:${apiPort}`,
+        builtApiScript,
+      ],
+      {
+        cwd: fixtureCwd,
+        denoDir: denoDirFixture,
+        binaryOverride: fixtureBinary,
+      },
+    );
+    assert.equal(
+      builtApiResult.code,
+      0,
+      builtApiResult.stdout + builtApiResult.stderr,
+    );
+    assert.equal(builtApiResult.stdout.trim(), "built-api-ok");
 
-  // Confirm missing --allow-net fails immediately with a permission error
-  // rather than retrying until the readiness timeout expires.
-  const apiNoNetPort = await unusedPort();
-  const builtApiNoNetScript = join(fixtureCwd, "built-api-no-net.ts");
-  await writeFile(
-    builtApiNoNetScript,
-    [
-      `import { createServer } from ${JSON.stringify(apiJsUrl)};`,
-      `import { spawnServer } from ${JSON.stringify(processJsUrl)};`,
-      `const server = createServer(`,
-      `  { apiId: 123, apiHash: "test", port: ${apiNoNetPort}, readyTimeoutMs: 5000, stopTimeoutMs: 200 },`,
-      `  (flags) => spawnServer([${JSON.stringify(fixtureServer)}, ...flags]),`,
-      `);`,
-      `try {`,
-      `  await server.ready();`,
-      `} finally {`,
-      `  await server.stop();`,
-      `}`,
-      "",
-    ].join("\n"),
-  );
-  const noNetStarted = performance.now();
-  const builtApiNoNet = await runDeno(
-    [
-      "run",
-      "--no-prompt",
-      "--allow-read",
-      "--allow-env",
-      "--allow-run",
+    // Confirm missing --allow-net fails immediately with a permission error
+    // rather than retrying until the readiness timeout expires.
+    const apiNoNetPort = await unusedPort();
+    const builtApiNoNetScript = join(fixtureCwd, "built-api-no-net.ts");
+    await writeFile(
       builtApiNoNetScript,
-    ],
-    {
-      cwd: fixtureCwd,
-      denoDir: denoDirFixture,
-      binaryOverride: process.execPath,
-    },
-  );
-  const noNetElapsed = performance.now() - noNetStarted;
-  assert.notEqual(
-    builtApiNoNet.code,
-    0,
-    "API readiness must not succeed without --allow-net",
-  );
-  assert.ok(
-    noNetElapsed < 3_500,
-    `Expected immediate permission failure instead of waiting for timeout (${noNetElapsed}ms)`,
-  );
-  assert.match(
-    builtApiNoNet.stderr,
-    /Requires net access|--allow-net|NotCapable|PermissionDenied/i,
-    builtApiNoNet.stderr,
-  );
-  assert.doesNotMatch(
-    builtApiNoNet.stderr,
-    /did not respond/i,
-    builtApiNoNet.stderr,
-  );
+      [
+        `import { startBotApiServer } from ${JSON.stringify(modJsUrl)};`,
+        `const server = startBotApiServer({`,
+        `  apiId: 123,`,
+        `  apiHash: "test",`,
+        `  port: ${apiNoNetPort},`,
+        `  readyTimeoutMs: 5000,`,
+        `  stopTimeoutMs: 200,`,
+        `});`,
+        `try {`,
+        `  await server.ready();`,
+        `} finally {`,
+        `  await server.stop();`,
+        `}`,
+        "",
+      ].join("\n"),
+    );
+    const noNetStarted = performance.now();
+    const builtApiNoNet = await runDeno(
+      [
+        "run",
+        "--no-prompt",
+        "--allow-read",
+        "--allow-env",
+        "--allow-run",
+        builtApiNoNetScript,
+      ],
+      {
+        cwd: fixtureCwd,
+        denoDir: denoDirFixture,
+        binaryOverride: fixtureBinary,
+      },
+    );
+    const noNetElapsed = performance.now() - noNetStarted;
+    assert.notEqual(
+      builtApiNoNet.code,
+      0,
+      "API readiness must not succeed without --allow-net",
+    );
+    assert.ok(
+      noNetElapsed < 3_500,
+      `Expected immediate permission failure instead of waiting for timeout (${noNetElapsed}ms)`,
+    );
+    assert.match(
+      builtApiNoNet.stderr,
+      /Requires net access|--allow-net|NotCapable|PermissionDenied/i,
+      builtApiNoNet.stderr,
+    );
+    assert.doesNotMatch(
+      builtApiNoNet.stderr,
+      /did not respond/i,
+      builtApiNoNet.stderr,
+    );
+  } else {
+    // On Windows, spawn(..., { shell: false }) requires a PE executable.
+    // Point TELEGRAM_BOT_API_BINARY at node.exe to verify the public built
+    // entrypoint wires env override, spawn, exit handling, and stop() cleanup.
+    const apiPort = await unusedPort();
+    const builtApiExitScript = join(fixtureCwd, "built-api-exit.ts");
+    await writeFile(
+      builtApiExitScript,
+      [
+        `import { startBotApiServer } from ${JSON.stringify(modJsUrl)};`,
+        `const server = startBotApiServer({`,
+        `  apiId: 123,`,
+        `  apiHash: "test",`,
+        `  port: ${apiPort},`,
+        `  readyTimeoutMs: 5000,`,
+        `  stopTimeoutMs: 200,`,
+        `});`,
+        `try {`,
+        `  let failed = false;`,
+        `  try {`,
+        `    await server.ready();`,
+        `  } catch (error) {`,
+        `    const message = error instanceof Error ? error.message : String(error);`,
+        `    if (!/exited with code \\d+/.test(message)) throw error;`,
+        `    failed = true;`,
+        `  }`,
+        `  if (!failed) throw new Error("Expected ready() to reject on early exit");`,
+        `  console.log("built-api-win32-exit-ok");`,
+        `} finally {`,
+        `  await server.stop();`,
+        `}`,
+        "",
+      ].join("\n"),
+    );
+    const builtApiExit = await runDeno(
+      [
+        "run",
+        "--no-prompt",
+        "--allow-read",
+        "--allow-env",
+        "--allow-run",
+        `--allow-net=127.0.0.1:${apiPort}`,
+        builtApiExitScript,
+      ],
+      {
+        cwd: fixtureCwd,
+        denoDir: denoDirFixture,
+        binaryOverride: process.execPath,
+      },
+    );
+    assert.equal(
+      builtApiExit.code,
+      0,
+      builtApiExit.stdout + builtApiExit.stderr,
+    );
+    assert.equal(builtApiExit.stdout.trim(), "built-api-win32-exit-ok");
+  }
 
   // 2b. Built CLI process-group graceful shutdown under Deno (Unix):
   //     must relay one signal to the isolated server, wait for graceful exit,
@@ -434,24 +520,7 @@ try {
         await writeFile(binPath, "stub-win32-binary");
       }
     } else {
-      await writeFile(
-        binPath,
-        [
-          "#!/bin/sh",
-          'if [ "$1" = "--help" ]; then',
-          '  echo "Telegram Bot API server fixture"',
-          '  echo "  --api-id <arg>"',
-          "  exit 0",
-          "fi",
-          `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(
-            fixtureServer,
-          )} "$@"`,
-          "",
-        ].join("\n"),
-      );
-      if (process.platform !== "win32") {
-        await chmod(binPath, 0o755);
-      }
+      await writePosixFixtureBinary(binPath, fixtureServer);
     }
     const manifest = JSON.parse(
       await readFile(join(stage, "package.json"), "utf8"),

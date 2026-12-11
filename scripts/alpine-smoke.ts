@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
-import { pathToFileURL } from "node:url";
 import type { PackedPackage } from "./assemble.ts";
 import { command } from "./command.ts";
 import { testRegistry } from "./registry.ts";
@@ -64,25 +64,36 @@ try {
       new Set([LAUNCHER_PACKAGE, target.packageName]),
     );
     const launcherDir = join(consumer, "node_modules", LAUNCHER_PACKAGE);
-    const resolver = (await import(
-      pathToFileURL(join(launcherDir, "src", "binary.js")).href
-    )) as {
-      resolveBinaryPath(): string;
-    };
+    const expectedBinary = join(
+      consumer,
+      "node_modules",
+      target.packageName,
+      "bin",
+      target.binaryName,
+    );
+    assert.ok(
+      existsSync(expectedBinary),
+      `Expected installed platform binary at ${expectedBinary}`,
+    );
+    const { TELEGRAM_BOT_API_BINARY: _ignored, ...cleanEnv } = process.env;
+    const importCheck = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `const mod = await import(${JSON.stringify(LAUNCHER_PACKAGE)}); if (Object.keys(mod).join(",") !== "startBotApiServer" || typeof mod.startBotApiServer !== "function") process.exit(1);`,
+      ],
+      { cwd: consumer, encoding: "utf8", env: cleanEnv },
+    );
     assert.equal(
-      resolver.resolveBinaryPath(),
-      join(
-        consumer,
-        "node_modules",
-        target.packageName,
-        "bin",
-        target.binaryName,
-      ),
+      importCheck.status,
+      0,
+      importCheck.stdout + importCheck.stderr,
     );
     const result = spawnSync(
       process.execPath,
       [join(launcherDir, "cli.js"), "--help"],
-      { encoding: "utf8" },
+      { encoding: "utf8", env: cleanEnv },
     );
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stdout + result.stderr, /Telegram Bot API server/);

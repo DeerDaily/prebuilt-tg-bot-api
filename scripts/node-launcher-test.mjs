@@ -1,14 +1,29 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer as createListener } from "node:net";
-import { resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
 
-const { createServer } = await import("../dist/npm-launcher/src/api.js");
-const { spawnServer } = await import("../dist/npm-launcher/src/process.js");
+const mod = await import("../dist/npm-launcher/mod.js");
+const { startBotApiServer } = mod;
 const cli = resolve("dist/npm-launcher/cli.js");
+
+function shQuote(value) {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+async function unusedPort() {
+  const listener = createListener();
+  listener.listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  const port = listener.address().port;
+  await new Promise((resolvePromise) => listener.close(resolvePromise));
+  return port;
+}
 
 function launch(args, options = {}) {
   return spawn(process.execPath, [cli, ...args], {
@@ -84,43 +99,106 @@ test("Node CLI delivers terminal Ctrl+C to the server once", {
 });
 
 test("Node public entrypoint exports only startBotApiServer", async () => {
-  const mod = await import("../dist/npm-launcher/mod.js");
   assert.deepEqual(Object.keys(mod), ["startBotApiServer"]);
   assert.throws(
-    () => mod.startBotApiServer({ apiId: 1, apiHash: "test", port: 0 }),
+    () => startBotApiServer({ apiId: 1, apiHash: "test", port: 0 }),
     RangeError,
   );
 });
 
 test("Node API readiness and forced shutdown", {
+  skip: process.platform === "win32",
   timeout: 10_000,
 }, async () => {
-  const listener = createListener();
-  listener.listen(0, "127.0.0.1");
-  await once(listener, "listening");
-  const port = listener.address().port;
-  await new Promise((resolve) => listener.close(resolve));
+  const port = await unusedPort();
+  const tempDir = await mkdtemp(join(tmpdir(), "bot-api-node-test-"));
+  const fixture = join(tempDir, "server.mjs");
+  const wrapper = join(tempDir, "fake-bot-api");
+  try {
+    await writeFile(
+      fixture,
+      [
+        'import { createServer } from "node:http";',
+        'import process from "node:process";',
+        "const args = process.argv.slice(2);",
+        'const port = Number(args[args.indexOf("--http-port") + 1]);',
+        'const host = args[args.indexOf("--http-ip-address") + 1] ?? "127.0.0.1";',
+        "const server = createServer((_req, res) => {",
+        '  res.writeHead(404, { "content-type": "application/json" });',
+        `  res.end('{"ok":false,"error_code":404,"description":"Not Found"}');`,
+        "});",
+        "server.listen(port, host);",
+        'process.on("SIGTERM", () => {});',
+        "",
+      ].join("\n"),
+    );
+    await writeFile(
+      wrapper,
+      `#!/bin/sh\nexec ${shQuote(process.execPath)} ${shQuote(fixture)} "$@"\n`,
+    );
+    await chmod(wrapper, 0o755);
+
+    const previous = process.env.TELEGRAM_BOT_API_BINARY;
+    process.env.TELEGRAM_BOT_API_BINARY = wrapper;
+    let server;
+    try {
+      server = startBotApiServer({
+        apiId: 123,
+        apiHash: "test",
+        port,
+        stopTimeoutMs: 100,
+      });
+    } finally {
+      if (previous === undefined) delete process.env.TELEGRAM_BOT_API_BINARY;
+      else process.env.TELEGRAM_BOT_API_BINARY = previous;
+    }
+
+    let pid;
+    let stopped = false;
+    try {
+      await server.ready();
+      pid = server.pid;
+      assert.ok(pid > 0);
+      const stopStarted = performance.now();
+      await server.stop();
+      stopped = true;
+      const elapsed = performance.now() - stopStarted;
+      assert.ok(
+        elapsed >= 80,
+        `Expected stop() to wait for grace period before SIGKILL (${elapsed}ms)`,
+      );
+      assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    } finally {
+      if (!stopped) await server.stop();
+    }
+    await server.stop();
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("Node API reports early binary exit through public entrypoint", {
+  timeout: 10_000,
+}, async () => {
+  const port = await unusedPort();
   const previous = process.env.TELEGRAM_BOT_API_BINARY;
   process.env.TELEGRAM_BOT_API_BINARY = process.execPath;
   let server;
   try {
-    server = createServer(
-      { apiId: 123, apiHash: "test", port, stopTimeoutMs: 50 },
-      () =>
-        spawnServer([
-          "-e",
-          `require("node:http").createServer((req,res)=>{res.writeHead(404,{"content-type":"application/json"});res.end('{"ok":false,"error_code":404,"description":"Not Found"}')}).listen(${port},"127.0.0.1");process.on("SIGTERM",()=>{});`,
-        ]),
-    );
+    server = startBotApiServer({
+      apiId: 123,
+      apiHash: "test",
+      port,
+      readyTimeoutMs: 5_000,
+      stopTimeoutMs: 100,
+    });
   } finally {
     if (previous === undefined) delete process.env.TELEGRAM_BOT_API_BINARY;
     else process.env.TELEGRAM_BOT_API_BINARY = previous;
   }
   try {
-    await server.ready();
-    assert.ok(server.pid > 0);
+    await assert.rejects(() => server.ready(), /exited with code \d+/);
   } finally {
     await server.stop();
   }
-  await server.stop();
 });

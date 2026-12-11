@@ -1,10 +1,15 @@
 import { type IncomingMessage, request } from "node:http";
 import { isIP } from "node:net";
 import {
+  DEFAULT_STOP_TIMEOUT_MS,
+  normalizeTimeout,
   type RunningProcess,
   spawnServer,
-  validateTimeout,
 } from "./process.ts";
+
+const DEFAULT_READY_TIMEOUT_MS = 30_000;
+
+type ServerState = "starting" | "ready" | "stopping" | "exited";
 
 /** Programmatic options. The CLI itself never parses or builds server flags. */
 export interface BotApiOptions {
@@ -186,22 +191,34 @@ export function createServer(
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new RangeError("port must be between 1 and 65535");
   }
-  for (const value of [
-    options.readyTimeoutMs ?? 30_000,
-    options.stopTimeoutMs ?? 5_000,
-  ]) {
-    validateTimeout(value);
-  }
+  const readyTimeoutMs = normalizeTimeout(
+    options.readyTimeoutMs,
+    DEFAULT_READY_TIMEOUT_MS,
+  );
+  const stopTimeoutMs = normalizeTimeout(
+    options.stopTimeoutMs,
+    DEFAULT_STOP_TIMEOUT_MS,
+  );
   const running = launch(argumentsFor(options));
   const controller = new AbortController();
-  let exitError: Error | undefined;
+  let state: ServerState = "starting";
+  let readinessFailure: Error | undefined;
   void running.exited.then(
     (code) => {
-      exitError = new Error(`Telegram Bot API exited with code ${code}`);
+      if (state === "starting") {
+        readinessFailure = new Error(
+          `Telegram Bot API exited with code ${code}`,
+        );
+      }
+      state = "exited";
       controller.abort();
     },
     (error) => {
-      exitError = error;
+      if (state === "starting") {
+        readinessFailure =
+          error instanceof Error ? error : new Error(String(error));
+      }
+      state = "exited";
       controller.abort();
     },
   );
@@ -212,14 +229,10 @@ export function createServer(
     },
     ready() {
       readiness ??= (async () => {
-        const timeout = options.readyTimeoutMs ?? 30_000;
-        const deadline = performance.now() + timeout;
+        const deadline = performance.now() + readyTimeoutMs;
         const host = readinessHost(options.host);
         while (performance.now() < deadline) {
-          if (exitError) throw exitError;
-          if (controller.signal.aborted) {
-            throw new Error("Telegram Bot API stopped before readiness");
-          }
+          if (readinessFailure) throw readinessFailure;
           const remaining = Math.max(0, deadline - performance.now());
           if (
             await connect(
@@ -229,14 +242,14 @@ export function createServer(
               Math.min(250, remaining),
             )
           ) {
-            if (exitError) throw exitError;
-            if (performance.now() < deadline) return;
+            if (readinessFailure) throw readinessFailure;
+            if (performance.now() < deadline) {
+              state = "ready";
+              return;
+            }
             break;
           }
-          if (exitError) throw exitError;
-          if (controller.signal.aborted) {
-            throw new Error("Telegram Bot API stopped before readiness");
-          }
+          if (readinessFailure) throw readinessFailure;
           const delay = Math.min(25, deadline - performance.now());
           if (delay > 0) {
             await new Promise<void>((resolve) => {
@@ -254,21 +267,27 @@ export function createServer(
             });
           }
         }
-        if (exitError) throw exitError;
-        if (controller.signal.aborted) {
-          throw new Error("Telegram Bot API stopped before readiness");
-        }
+        if (readinessFailure) throw readinessFailure;
         throw new Error(
           `Telegram Bot API did not respond on http://${formatUrlHost(
             host,
-          )}:${port}/ within ${timeout}ms`,
+          )}:${port}/ within ${readyTimeoutMs}ms`,
         );
       })();
       return readiness;
     },
     stop() {
-      controller.abort();
-      return running.stop(options.stopTimeoutMs);
+      if (state === "starting") {
+        state = "stopping";
+        readinessFailure = new Error(
+          "Telegram Bot API stopped before readiness",
+        );
+        controller.abort();
+      } else if (state === "ready") {
+        state = "stopping";
+        controller.abort();
+      }
+      return running.stop(stopTimeoutMs);
     },
   };
 }

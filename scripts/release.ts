@@ -193,12 +193,17 @@ export async function stagePackages(
   io: {
     dryRun: boolean;
     runUrl?: string;
+    onLiveMismatch?: "error" | "noop";
+    beforeStage?: () => Promise<string[] | undefined>;
     lookup: (pkg: StagedPackage) => Promise<LookupResult>;
+    readTarball: (pkg: StagedPackage) => Promise<Uint8Array>;
     stage: (pkg: StagedPackage) => Promise<string>;
     onOutcome?: (outcomes: StageOutcome[]) => void | Promise<void>;
   },
-): Promise<{ outcomes: StageOutcome[]; error?: Error }> {
+): Promise<{ outcomes: StageOutcome[]; error?: Error; blocked?: string[] }> {
+  const onLiveMismatch = io.onLiveMismatch ?? "error";
   const outcomes: StageOutcome[] = [];
+  let beforeStageChecked = false;
   const record = async (outcome: StageOutcome) => {
     outcomes.push(outcome);
     await io.onOutcome?.([...outcomes]);
@@ -213,6 +218,22 @@ export async function stagePackages(
       return { outcomes, error };
     }
     if (lookup.status === "live") {
+      if (lookup.data.dist.integrity === pkg.integrity) {
+        await record({
+          pkg,
+          status: "live",
+          detail: "already live on npm (matching integrity)",
+        });
+        continue;
+      }
+      if (onLiveMismatch === "noop") {
+        await record({
+          pkg,
+          status: "live",
+          detail: "already live on npm (version unchanged; no-op)",
+        });
+        continue;
+      }
       try {
         assertPublishedIntegrity(pkg, lookup.data);
       } catch (cause) {
@@ -220,12 +241,20 @@ export async function stagePackages(
         await record({ pkg, status: "error", detail: error.message });
         return { outcomes, error };
       }
-      await record({
-        pkg,
-        status: "live",
-        detail: "already live on npm (matching integrity)",
-      });
-      continue;
+    }
+    if (io.beforeStage && !beforeStageChecked) {
+      beforeStageChecked = true;
+      let blocked: string[] | undefined;
+      try {
+        blocked = await io.beforeStage();
+      } catch (cause) {
+        const error = cause instanceof Error ? cause : new Error(String(cause));
+        await record({ pkg, status: "error", detail: error.message });
+        return { outcomes, error };
+      }
+      if (blocked && blocked.length > 0) {
+        return { outcomes, blocked };
+      }
     }
     if (io.dryRun) {
       await record({
@@ -236,6 +265,7 @@ export async function stagePackages(
       continue;
     }
     try {
+      verifyTarball(pkg, await io.readTarball(pkg));
       const stageId = stageReceipt(await io.stage(pkg), pkg);
       await record({ pkg, status: "staged", stageId });
     } catch (cause) {

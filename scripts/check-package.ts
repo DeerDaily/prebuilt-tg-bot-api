@@ -102,13 +102,35 @@ try {
         : "npm should download only the launcher on unsupported hosts",
     );
     // Verify the published package exports map from a consumer directory.
+    const unexportedSpecifiers = [
+      "@deerdaily/bot-api/api",
+      "@deerdaily/bot-api/src/api.js",
+      "@deerdaily/bot-api/src/binary.js",
+      "@deerdaily/bot-api/src/process.js",
+      "@deerdaily/bot-api/src/targets.js",
+      "@deerdaily/bot-api/cli.js",
+    ];
+    const exportsCheckScript = [
+      'import { startBotApiServer } from "@deerdaily/bot-api";',
+      'if (typeof startBotApiServer !== "function") {',
+      '  throw new Error("Expected startBotApiServer function export");',
+      "}",
+      "const unexpected = [];",
+      `for (const specifier of ${JSON.stringify(unexportedSpecifiers)}) {`,
+      "  try {",
+      "    import.meta.resolve(specifier);",
+      "    unexpected.push(specifier);",
+      "  } catch (error) {",
+      '    if (error?.code !== "ERR_PACKAGE_PATH_NOT_EXPORTED") throw error;',
+      "  }",
+      "}",
+      "if (unexpected.length > 0) {",
+      '  throw new Error("Expected unexported subpaths to fail with ERR_PACKAGE_PATH_NOT_EXPORTED: " + unexpected.join(", "));',
+      "}",
+    ].join("\n");
     await command(
       process.execPath,
-      [
-        "--input-type=module",
-        "-e",
-        'import { startBotApiServer } from "@deerdaily/bot-api"; if (typeof startBotApiServer !== "function") process.exit(1); try { await import("@deerdaily/bot-api/api"); process.exit(1); } catch (error) { if (error?.code !== "ERR_PACKAGE_PATH_NOT_EXPORTED") throw error; }',
-      ],
+      ["--input-type=module", "-e", exportsCheckScript],
       { cwd: consumer },
     );
     // Verify published declarations are self-contained without @types/node or

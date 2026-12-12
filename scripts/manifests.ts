@@ -33,7 +33,7 @@ export type BuiltLauncherManifest = Record<string, unknown> & {
   version: string;
   private?: undefined;
   dependencies?: undefined;
-  optionalDependencies: Record<string, string>;
+  optionalDependencies: Readonly<Record<TargetInfo["packageName"], string>>;
   scripts?: undefined;
 };
 
@@ -250,6 +250,7 @@ export async function readSourceLauncherManifest(
 
 export async function readBuiltLauncherManifest(
   path = "dist/npm-launcher/package.json",
+  expected?: { version: string; binaryVersion: string },
 ): Promise<BuiltLauncherManifest> {
   const manifest = await readLauncherBase(path);
   assert.equal(
@@ -263,6 +264,19 @@ export async function readBuiltLauncherManifest(
       Object.values(optional).every((entry) => typeof entry === "string"),
     `${path}: expected "optionalDependencies" to map package names to versions`,
   );
+  const pins = optional as Record<string, string>;
+  if (expected) {
+    assert.equal(
+      manifest.version,
+      expected.version,
+      `${path}: version must match packages/launcher/package.json (${expected.version})`,
+    );
+    assertExactBinaryPins(pins, expected.binaryVersion, path);
+  } else {
+    const pinVersion = Object.values(pins)[0];
+    assert.ok(pinVersion !== undefined, `${path}: empty optionalDependencies`);
+    assertExactBinaryPins(pins, pinVersion, path);
+  }
   return manifest as BuiltLauncherManifest;
 }
 
@@ -273,14 +287,24 @@ export async function readPackedPackages(
   assert.ok(Array.isArray(parsed), `${path}: expected a JSON array`);
   for (let i = 0; i < parsed.length; i++) {
     const entryLabel = `${path}[${i}]`;
-    const entry = parsed[i];
+    const entry: unknown = parsed[i];
     assertObject(entry, entryLabel);
-    assertNonEmptyString(entry, "name", entryLabel);
-    assertNonEmptyString(entry, "version", entryLabel);
+    const name = assertNonEmptyString(entry, "name", entryLabel);
+    const version = assertNonEmptyString(entry, "version", entryLabel);
     assertNonEmptyString(entry, "filename", entryLabel);
     assertNonEmptyString(entry, "integrity", entryLabel);
     assertNonEmptyString(entry, "shasum", entryLabel);
     assertObject(entry.manifest, `${entryLabel}.manifest`);
+    assert.equal(
+      entry.manifest.name,
+      name,
+      `${entryLabel}.manifest: package name mismatch`,
+    );
+    assert.equal(
+      entry.manifest.version,
+      version,
+      `${entryLabel}.manifest: package version mismatch`,
+    );
   }
   return parsed as PackedPackage[];
 }

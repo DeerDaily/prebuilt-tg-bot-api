@@ -15,7 +15,6 @@
     "test": "node --test packages/launcher/launcher_test.ts \"scripts/*_test.ts\" && npm run build:launcher && node --test scripts/node-launcher-test.ts",
     "verify": "npm run lint && npm run check && npm test",
     "dev": "node packages/launcher/cli.ts",
-    "versions": "node scripts/check-versions.ts && node scripts/check-workflows.ts",
     "check-package": "node scripts/check-package.ts"
   },
   "devDependencies": {

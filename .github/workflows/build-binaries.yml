@@ -79,7 +79,6 @@ jobs:
   smoke:
     needs: build
     uses: ./.github/workflows/smoke.yml
-    secrets: inherit
   stage:
     needs: [build, smoke]
     if: github.ref == 'refs/heads/main'

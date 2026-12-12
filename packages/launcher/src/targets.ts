@@ -47,12 +47,3 @@ export function targetFor(platform: string, arch: string): TargetInfo {
     `Unsupported Telegram Bot API target: ${platform}-${arch}. Set TELEGRAM_BOT_API_BINARY to a custom build.`,
   );
 }
-
-/** Look up a target descriptor by id, rejecting unknown targets. */
-export function targetById(id: string): TargetInfo {
-  const match = TARGETS.find((t) => t.id === id);
-  if (match) return match;
-  throw new Error(
-    `Unknown Telegram Bot API target: ${id} (expected one of ${TARGETS.map((t) => t.id).join(", ")})`,
-  );
-}

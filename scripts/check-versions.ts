@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { isMain } from "./command.ts";
 import {
   readSourceLauncherManifest,
   readUpstreamPin,
   type SourceLauncherManifest,
   type UpstreamPin,
 } from "./manifests.ts";
-import { LAUNCHER_PACKAGE, PACKAGE_SCOPE, TARGETS } from "./targets.ts";
+import { TARGETS } from "./targets.ts";
 
 export function expectedOptionalDependencies(
   version: string,
@@ -21,8 +20,6 @@ export async function checkVersions(root = "."): Promise<{
   pin: UpstreamPin;
   launcher: SourceLauncherManifest;
 }> {
-  assert.match(PACKAGE_SCOPE, /^@[^/]+$/);
-  assert.ok(LAUNCHER_PACKAGE.startsWith(`${PACKAGE_SCOPE}/`));
   assert.equal(
     new Set(TARGETS.map((target) => target.id)).size,
     TARGETS.length,
@@ -32,12 +29,5 @@ export async function checkVersions(root = "."): Promise<{
   const launcher = await readSourceLauncherManifest(
     join(root, "packages/launcher/package.json"),
   );
-  console.log(
-    `Release metadata valid: binaries ${pin.version}, launcher ${launcher.version}`,
-  );
   return { pin, launcher };
-}
-
-if (isMain(import.meta)) {
-  await checkVersions();
 }

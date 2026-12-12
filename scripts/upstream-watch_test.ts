@@ -168,28 +168,29 @@ function collectRuntimeModuleSpecifiers(
         `Expected string literal export specifier in ${filePath}`,
       );
       specifiers.push(node.moduleSpecifier.text);
-    } else if (
-      ts.isImportEqualsDeclaration(node) &&
-      !node.isTypeOnly &&
-      ts.isExternalModuleReference(node.moduleReference)
-    ) {
-      assert.ok(
-        ts.isStringLiteral(node.moduleReference.expression),
-        `Expected string literal import= specifier in ${filePath}`,
+    } else if (ts.isImportEqualsDeclaration(node) && !node.isTypeOnly) {
+      assert.fail(
+        `${filePath}: avoid import= in pre-install CI scripts; use static ESM imports`,
       );
-      specifiers.push(node.moduleReference.expression.text);
     } else if (
       ts.isCallExpression(node) &&
-      (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-        (ts.isIdentifier(node.expression) &&
-          node.expression.text === "require"))
+      node.expression.kind === ts.SyntaxKind.ImportKeyword
     ) {
-      const arg = node.arguments[0];
-      assert.ok(
-        arg && ts.isStringLiteral(arg),
-        `Dynamic import/require with non-literal specifier in ${filePath} cannot be verified as builtin-only`,
+      assert.fail(
+        `${filePath}: avoid dynamic import() in pre-install CI scripts; use static imports or move dependency-using code after npm ci`,
       );
-      specifiers.push(arg.text);
+    } else if (
+      ts.isIdentifier(node) &&
+      (node.text === "createRequire" ||
+        (node.text === "require" &&
+          !(
+            ts.isPropertyAccessExpression(node.parent) &&
+            node.parent.name === node
+          )))
+    ) {
+      assert.fail(
+        `${filePath}: avoid ${node.text} in pre-install CI scripts; use static Node built-in imports`,
+      );
     }
     ts.forEachChild(node, visit);
   };
@@ -198,7 +199,16 @@ function collectRuntimeModuleSpecifiers(
   return specifiers;
 }
 
-test("pre-install CI scripts transitively import only Node built-ins and relative modules", async () => {
+test("pre-install CI scripts transitively use only static Node built-in and relative imports", async () => {
+  assert.throws(
+    () =>
+      collectRuntimeModuleSpecifiers(
+        "fixture.ts",
+        'import * as M from "node:module";\nexport const load = () => M.createRequire(import.meta.url)("yaml");\n',
+      ),
+    /createRequire/,
+  );
+
   const visited = new Set<string>();
   const queue = [
     resolve("scripts/upstream-watch.ts"),

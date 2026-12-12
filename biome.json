@@ -58,5 +58,39 @@
         "organizeImports": "on"
       }
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": [
+        "scripts/**/*.ts",
+        "!scripts/command.ts",
+        "!scripts/test-helpers.ts"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "**/packages/launcher/src/**",
+                      "**/dist/npm-launcher/src/**",
+                      "@deerdaily/bot-api/src/**"
+                    ],
+                    "message": "Import from packages/launcher/mod.ts or @deerdaily/bot-api instead of launcher internals."
+                  },
+                  {
+                    "group": ["child_process", "node:child_process"],
+                    "message": "Use runCommand/command from scripts/command.ts."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
 }

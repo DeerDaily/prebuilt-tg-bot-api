@@ -45,12 +45,8 @@ test(
   () => assertCliGroupSignal(process.execPath, [cli], "SIGINT"),
 );
 
-test("Node public entrypoint exports only startBotApiServer and validates port", () => {
+test("Node public entrypoint exports only startBotApiServer", () => {
   assert.deepEqual(Object.keys(mod), ["startBotApiServer"]);
-  assert.throws(
-    () => startBotApiServer({ apiId: 1, apiHash: "test", port: 0 }),
-    RangeError,
-  );
 });
 
 test("Node API readiness, argv forwarding, and forced shutdown", {

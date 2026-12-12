@@ -3,45 +3,40 @@ import { mkdir } from "node:fs/promises";
 import process from "node:process";
 import { checkVersions } from "./check-versions.ts";
 import { isMain } from "./command.ts";
-import {
-  assertExactBinaryPins,
-  readBuiltLauncherManifest,
-} from "./manifests.ts";
+import { readBuiltLauncherManifest } from "./manifests.ts";
 import {
   assertMainReleaseContext,
-  type CommandRunner,
   checkPinnedBinariesLive,
-  distTagFor,
-  executePackageStage,
+  createStageMode,
   type LookupResult,
   lookupPublicVersion,
   PACKAGES_DIR,
   type PackageRecord,
   packPackage,
   readStagedTarball,
+  type StageMode,
   type StageOutcome,
+  stageAbsentPackage,
   verifyTarball,
   writeStageSummary,
 } from "./release.ts";
 import { LAUNCHER_PACKAGE } from "./targets.ts";
 
-interface StageLauncherIo {
-  dryRun: boolean;
+type StageLauncherIo = StageMode & {
   runUrl?: string;
   packagesDir?: string;
   lookup?: (
     pkg: Pick<PackageRecord, "name" | "version">,
   ) => Promise<LookupResult>;
   readTarball?: (pkg: PackageRecord) => Promise<Uint8Array>;
-  run?: CommandRunner;
   writeSummary: (outcomes: StageOutcome[], notes?: string[]) => Promise<void>;
-}
+};
 
 export async function stageLauncherPackage(
   launcherPkg: PackageRecord,
   binaryVersion: string,
   io: StageLauncherIo,
-): Promise<string> {
+): Promise<StageOutcome | undefined> {
   assert.equal(
     launcherPkg.name,
     LAUNCHER_PACKAGE,
@@ -71,27 +66,25 @@ export async function stageLauncherPackage(
   const existing = await runLookup(() => lookup(launcherPkg));
   if (existing.status === "live") {
     const sameBytes = existing.data.dist.integrity === launcherPkg.integrity;
-    const notes = [
-      `\`${label}\` is already live on npm. Exiting cleanly as a no-op.`,
-      ...(sameBytes
-        ? []
-        : [
-            "Bump `packages/launcher/package.json` to release a new launcher version.",
-          ]),
-    ];
+    const outcome: StageOutcome = {
+      pkg: launcherPkg,
+      status: "live",
+      detail: sameBytes
+        ? "already live on npm (matching integrity)"
+        : "already live on npm (version unchanged; no-op)",
+    };
     await io.writeSummary(
+      [outcome],
       [
-        {
-          pkg: launcherPkg,
-          status: "live",
-          detail: sameBytes
-            ? "already live on npm (matching integrity)"
-            : "already live on npm (version unchanged; no-op)",
-        },
+        `\`${label}\` is already live on npm. Exiting cleanly as a no-op.`,
+        ...(sameBytes
+          ? []
+          : [
+              "Bump `packages/launcher/package.json` to release a new launcher version.",
+            ]),
       ],
-      notes,
     );
-    return `${label} is already live on npm; no-op.`;
+    return outcome;
   }
 
   const missing = await runLookup(() =>
@@ -107,24 +100,10 @@ export async function stageLauncherPackage(
         "Approve the staged binary packages with npm 2FA, wait for npm propagation, then re-run `publish-launcher.yml`.",
       ],
     );
-    return `Pinned binary packages not yet live (${missing.join(", ")}); approve binaries first and re-run.`;
+    return undefined;
   }
 
-  if (io.dryRun) {
-    await io.writeSummary(
-      [
-        {
-          pkg: launcherPkg,
-          status: "dry-run",
-          detail: `would stage (--tag ${distTagFor(launcherPkg.version)})`,
-        },
-      ],
-      ["Dry run: skipped npm staging."],
-    );
-    return "Dry run complete: verified launcher tarball and live binary pins.";
-  }
-
-  const outcome = await executePackageStage(launcherPkg, io);
+  const outcome = await stageAbsentPackage(launcherPkg, io);
   if (outcome.status === "error" || outcome.status === "pending-conflict") {
     await io.writeSummary(
       [outcome],
@@ -132,12 +111,15 @@ export async function stageLauncherPackage(
     );
     throw outcome.error;
   }
-  assert.equal(outcome.status, "staged");
   await io.writeSummary(
     [outcome],
-    [`All four pinned binary packages (\`${binaryVersion}\`) are live on npm.`],
+    outcome.status === "dry-run"
+      ? ["Dry run: skipped npm staging."]
+      : [
+          `All four pinned binary packages (\`${binaryVersion}\`) are live on npm.`,
+        ],
   );
-  return `Staged ${label} (stage ${outcome.stageId}).`;
+  return outcome;
 }
 
 async function main(): Promise<void> {
@@ -152,28 +134,22 @@ async function main(): Promise<void> {
       notes,
     });
   const { pin, launcher: sourceLauncher } = await checkVersions();
-  const built = await readBuiltLauncherManifest(
-    "dist/npm-launcher/package.json",
-  );
-  assert.equal(
-    built.version,
-    sourceLauncher.version,
-    "Built launcher version must match packages/launcher/package.json",
-  );
-  assertExactBinaryPins(
-    built.optionalDependencies,
-    pin.version,
-    "dist/npm-launcher/package.json",
-  );
+  await readBuiltLauncherManifest("dist/npm-launcher/package.json", {
+    version: sourceLauncher.version,
+    binaryVersion: pin.version,
+  });
 
   await mkdir(PACKAGES_DIR, { recursive: true });
   const launcherPkg = await packPackage("dist/npm-launcher", PACKAGES_DIR);
+  const outcome = await stageLauncherPackage(launcherPkg, pin.version, {
+    ...createStageMode(dryRun),
+    runUrl,
+    writeSummary,
+  });
   console.log(
-    await stageLauncherPackage(launcherPkg, pin.version, {
-      dryRun,
-      runUrl,
-      writeSummary,
-    }),
+    outcome
+      ? `${launcherPkg.name}@${launcherPkg.version}: ${outcome.status}`
+      : `Waiting for pinned binary packages (${pin.version}) to be live on npm.`,
   );
 }
 

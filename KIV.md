@@ -80,7 +80,7 @@ and
       and preserve original release artifacts. Current packages are stripped; a
       later rebuild cannot be assumed to match old crash addresses.
 - [ ] Add clean-host TLS, DNS, and sustained-load tests beyond startup, package
-      selection, and optional credentialed HTTP responses.
+      selection, and root HTTP readiness responses.
 - [ ] Pin build inputs where practical. Floating package-manager inputs mean the
       current recipes are not byte-for-byte reproducible.
 

@@ -8,9 +8,9 @@ import { runCommand } from "./command.ts";
 import { readPackedPackages, readSourceLauncherManifest } from "./manifests.ts";
 import { installFromTestRegistry, testRegistry } from "./registry.ts";
 import { PACKAGES_DIR } from "./release.ts";
-import { LAUNCHER_PACKAGE, targetById } from "./targets.ts";
+import { hostSmokeTarget, LAUNCHER_PACKAGE } from "./targets.ts";
 
-const target = targetById(process.env.BOT_API_TEST_TARGET ?? "");
+const target = hostSmokeTarget();
 assert.equal(
   target.os,
   "linux",

@@ -73,15 +73,16 @@ deno run --allow-read --allow-env --allow-run --allow-net=127.0.0.1:8081 your-ap
 
 The API also accepts `host` (default `127.0.0.1`), `tempDir`, extra `args`,
 `readyTimeoutMs` (30 seconds), and `stopTimeoutMs` (5 seconds). The default port
-is `8081`.
+is `8081`. `startBotApiServer()` throws a `RangeError` if `args` includes host
+or port flags (`--http-port`, `-p`, or `--http-ip-address`); use `host` and
+`port` instead so readiness probing targets the same listener.
 
 `ready()` sends `GET http://<host>:<port>/` until the server returns Bot API's
 expected HTTP `404` JSON response (`{ ok: false, error_code: 404 }`), rejecting
 unrelated HTTP servers and silent TCP listeners. It does not check Telegram
-authentication or upstream connectivity. Avoid overriding host or port through
-`args`, since readiness uses the named options. `stop()` is idempotent and
-escalates to SIGKILL; on Windows it terminates immediately. A readiness timeout
-leaves shutdown to the caller; always use `finally`.
+authentication or upstream connectivity. `stop()` is idempotent and escalates to
+SIGKILL; on Windows it terminates immediately. A readiness timeout leaves
+shutdown to the caller; always use `finally`.
 
 The API does not install signal handlers, so your application keeps its own
 SIGINT/SIGTERM behavior. Call `stop()` from your shutdown path. If your

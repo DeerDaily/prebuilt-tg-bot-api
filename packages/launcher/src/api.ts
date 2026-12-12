@@ -21,7 +21,12 @@ export interface BotApiOptions {
   tempDir?: string;
   /** Interface on which the server listens; defaults to 127.0.0.1. */
   host?: string;
-  /** Additional upstream arguments, passed unchanged after the named options. */
+  /**
+   * Additional upstream arguments, passed unchanged after the named options.
+   * Host and port flags (`--http-port`, `-p`, `--http-ip-address`) are
+   * rejected; use `port` and `host` instead so readiness probing targets the
+   * same listener.
+   */
   args?: readonly string[];
   /** Maximum HTTP readiness wait, in milliseconds. Default: 30,000. */
   readyTimeoutMs?: number;
@@ -39,8 +44,31 @@ export interface BotApiServer {
   stop(): Promise<void>;
 }
 
+function validateExtraArgs(args: readonly string[] | undefined): void {
+  if (!args) return;
+  // Scan each token directly without duplicating upstream's option-arity table
+  // or special-casing `--` (upstream rejects non-option arguments anyway).
+  for (const arg of args) {
+    if (
+      arg === "--http-port" ||
+      arg.startsWith("--http-port=") ||
+      arg.startsWith("-p")
+    ) {
+      throw new RangeError(
+        `options.args must not contain ${JSON.stringify(arg)}; use options.port instead`,
+      );
+    }
+    if (arg === "--http-ip-address" || arg.startsWith("--http-ip-address=")) {
+      throw new RangeError(
+        `options.args must not contain ${JSON.stringify(arg)}; use options.host instead`,
+      );
+    }
+  }
+}
+
 /** @internal */
 export function argumentsFor(options: BotApiOptions): string[] {
+  validateExtraArgs(options.args);
   const args = [
     "--api-id",
     String(options.apiId),

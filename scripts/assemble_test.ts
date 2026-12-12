@@ -11,8 +11,9 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { assemble, type PackedPackage } from "./assemble.ts";
+import { assemble } from "./assemble.ts";
 import { command } from "./command.ts";
+import { readPackedPackages } from "./manifests.ts";
 import { verifyTarball } from "./release.ts";
 import { TARGETS } from "./targets.ts";
 
@@ -86,9 +87,7 @@ test("assemble cleans stale release assets, emits LICENSES.tar.gz directly, and 
       "Third-party notices\n",
     );
 
-    const packed = JSON.parse(
-      await readFile(join(root, "dist/packages.json"), "utf8"),
-    ) as PackedPackage[];
+    const packed = await readPackedPackages(join(root, "dist/packages.json"));
     assert.equal(packed.length, TARGETS.length);
     for (const pkg of packed) {
       assert.match(pkg.shasum, /^[a-f0-9]{40}$/);

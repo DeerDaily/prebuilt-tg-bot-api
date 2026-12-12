@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { isMain } from "./command.ts";
+import {
+  readBinaryManifest,
+  readLauncherManifest,
+  readUpstreamPin,
+} from "./manifests.ts";
 import { LAUNCHER_PACKAGE, PACKAGE_SCOPE, TARGETS } from "./targets.ts";
 import { binaryVersionPattern } from "./versions.ts";
 
@@ -14,9 +18,7 @@ export function expectedOptionalDependencies(
 }
 
 export async function checkVersions(root = "."): Promise<void> {
-  const read = async (path: string) =>
-    JSON.parse(await readFile(join(root, path), "utf8"));
-  const pin = await read("upstream.json");
+  const pin = await readUpstreamPin(join(root, "upstream.json"));
   assert.match(pin.version, binaryVersionPattern);
   assert.match(pin.ref, /^[a-f0-9]{40}$/);
   assert.match(PACKAGE_SCOPE, /^@[^/]+$/);
@@ -26,7 +28,9 @@ export async function checkVersions(root = "."): Promise<void> {
     TARGETS.length,
     "Target ids must be unique",
   );
-  const launcher = await read("packages/launcher/package.json");
+  const launcher = await readLauncherManifest(
+    join(root, "packages/launcher/package.json"),
+  );
   assert.equal(launcher.name, LAUNCHER_PACKAGE);
   assert.equal(
     launcher.dependencies,
@@ -44,7 +48,9 @@ export async function checkVersions(root = "."): Promise<void> {
     const ext = extname(target.binaryName);
     const stem = basename(target.binaryName, ext);
     assert.equal(target.releaseAssetName, `${stem}-${target.id}${ext}`);
-    const pkg = await read(`packages/binaries/${target.id}/package.json`);
+    const pkg = await readBinaryManifest(
+      join(root, `packages/binaries/${target.id}/package.json`),
+    );
     assert.equal(pkg.name, target.packageName);
     assert.equal(pkg.version, pin.version);
     assert.deepEqual(pkg.os, [target.os]);

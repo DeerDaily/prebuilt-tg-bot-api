@@ -8,14 +8,20 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import type { PackedPackage } from "./assemble.ts";
 import { buildLauncher } from "./build-npm.ts";
 import { expectedOptionalDependencies } from "./check-versions.ts";
 import { command } from "./command.ts";
+import {
+  type PackedPackage,
+  readBinaryManifest,
+  readLauncherManifest,
+  readUpstreamPin,
+} from "./manifests.ts";
 import { installFromTestRegistry, testRegistry } from "./registry.ts";
+import { packPackage } from "./release.ts";
 import {
   LAUNCHER_PACKAGE,
   TARGETS,
@@ -41,34 +47,18 @@ try {
       `packages/binaries/${target.id}/package.json`,
       join(stage, "package.json"),
     );
-    const manifest = JSON.parse(
-      await readFile(join(stage, "package.json"), "utf8"),
-    );
-    const info = JSON.parse(
-      await command(
-        "npm",
-        ["pack", "--ignore-scripts", "--json", "--pack-destination", tarballs],
-        { cwd: stage },
-      ),
-    )[manifest.name];
-    packages.push({
-      name: manifest.name,
-      version: manifest.version,
-      manifest,
-      filename: info.filename,
-      integrity: info.integrity,
-      shasum: info.shasum,
-    });
+    const manifest = await readBinaryManifest(join(stage, "package.json"));
+    packages.push(await packPackage(stage, tarballs, manifest));
   }
-  const launcherManifest = JSON.parse(
-    await readFile("dist/npm-launcher/package.json", "utf8"),
+  const launcherManifest = await readLauncherManifest(
+    "dist/npm-launcher/package.json",
   );
   assert.equal(
     launcherManifest.private,
     undefined,
     "Built npm launcher manifest must not be marked private",
   );
-  const pin = JSON.parse(await readFile("upstream.json", "utf8"));
+  const pin = await readUpstreamPin("upstream.json");
   assert.equal(
     launcherManifest.dependencies,
     undefined,
@@ -79,21 +69,9 @@ try {
     expectedOptionalDependencies(pin.version),
     "Built npm launcher optionalDependencies must match the supported targets and upstream.json version",
   );
-  const launcherInfo = JSON.parse(
-    await command(
-      "npm",
-      ["pack", "--ignore-scripts", "--json", "--pack-destination", tarballs],
-      { cwd: resolve("dist/npm-launcher") },
-    ),
-  )[launcherManifest.name];
-  packages.push({
-    name: launcherManifest.name,
-    version: launcherManifest.version,
-    manifest: launcherManifest,
-    filename: launcherInfo.filename,
-    integrity: launcherInfo.integrity,
-    shasum: launcherInfo.shasum,
-  });
+  packages.push(
+    await packPackage("dist/npm-launcher", tarballs, launcherManifest),
+  );
 
   const downloaded = new Set<string>();
   const registry = await testRegistry(packages, tarballs, (name) =>

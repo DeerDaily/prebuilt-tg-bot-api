@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { gzipSync } from "node:zlib";
 import { command } from "./command.ts";
+import {
+  type BinaryManifest,
+  type LauncherManifest,
+  npmJsonEntry,
+  type PackedPackage,
+  parseNpmPackOutput,
+} from "./manifests.ts";
 import { TARGETS } from "./targets.ts";
 import { binaryVersionPattern } from "./versions.ts";
 
@@ -32,12 +39,19 @@ export type LookupResult =
   | { status: "absent" }
   | { status: "live"; data: PublicVersion };
 
-export interface StageOutcome {
-  pkg: StagedPackage;
-  status: "staged" | "live" | "dry-run" | "pending-conflict" | "error";
-  stageId?: string;
-  detail?: string;
-}
+export type StageOutcome =
+  | {
+      pkg: StagedPackage;
+      status: "staged";
+      stageId: string;
+      detail?: never;
+    }
+  | {
+      pkg: StagedPackage;
+      status: "live" | "dry-run" | "pending-conflict" | "error";
+      detail: string;
+      stageId?: never;
+    };
 
 export interface GitHubReleaseAsset {
   name: string;
@@ -96,13 +110,22 @@ export function stageReceipt(
   output: string,
   pkg: Pick<StagedPackage, "name" | "version" | "integrity" | "shasum">,
 ): string {
-  const json = JSON.parse(output);
-  // npm 11.19 uses a package-name key for --json; accept the unwrapped form too.
-  const receipt = json[pkg.name] ?? json;
+  const label = `npm stage output for ${pkg.name}`;
+  let json: unknown;
+  try {
+    json = JSON.parse(output) as unknown;
+  } catch (cause) {
+    throw new Error(`Invalid JSON in ${label}`, { cause });
+  }
+  const receipt = npmJsonEntry(json, pkg.name, label);
   assert.equal(receipt.name, pkg.name);
   assert.equal(receipt.version, pkg.version);
   assert.equal(receipt.integrity, pkg.integrity);
   assert.equal(receipt.shasum, pkg.shasum);
+  assert.ok(
+    typeof receipt.stageId === "string",
+    `${label}: expected "stageId" to be a string`,
+  );
   return validateStageId(receipt.stageId);
 }
 
@@ -310,10 +333,14 @@ export function formatStageSummary(options: {
       "| Package | Version | Tag | Status | Stage ID | Tarball SHA-512 Integrity |",
       "| --- | --- | --- | --- | --- | --- |",
       ...options.outcomes.map((outcome) => {
-        const statusText = outcome.detail
-          ? `${outcome.status}: ${outcome.detail}`
-          : outcome.status;
-        const stageCell = outcome.stageId ? `\`${outcome.stageId}\`` : "-";
+        const statusText =
+          outcome.status === "staged"
+            ? outcome.status
+            : outcome.detail
+              ? `${outcome.status}: ${outcome.detail}`
+              : outcome.status;
+        const stageCell =
+          outcome.status === "staged" ? `\`${outcome.stageId}\`` : "-";
         return `| \`${outcome.pkg.name}\` | \`${outcome.pkg.version}\` | \`${outcome.pkg.tag}\` | ${statusText} | ${stageCell} | \`${outcome.pkg.integrity}\` |`;
       }),
       "",
@@ -381,6 +408,33 @@ export function stagePublishArgs(
     pkg.tag,
     "--json",
   ];
+}
+
+export async function packPackage(
+  directory: string,
+  destination: string,
+  manifest: BinaryManifest | LauncherManifest,
+): Promise<PackedPackage> {
+  const output = await command(
+    "npm",
+    [
+      "pack",
+      "--ignore-scripts",
+      "--json",
+      "--pack-destination",
+      resolve(destination),
+    ],
+    { cwd: resolve(directory) },
+  );
+  const info = parseNpmPackOutput(output, manifest.name);
+  return {
+    name: manifest.name,
+    version: manifest.version,
+    filename: info.filename,
+    integrity: info.integrity,
+    shasum: info.shasum,
+    manifest,
+  };
 }
 
 export function stageTarball(
@@ -469,9 +523,11 @@ export function createDeterministicTarGz(
 ): Uint8Array {
   assert.match(directoryName, /^[a-zA-Z0-9._-]+$/);
   const chunks: Uint8Array[] = [writeTarHeader(`${directoryName}/`, 0, "5")];
-  for (const filename of Object.keys(files).sort()) {
+  const entries = Object.entries(files).sort(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  );
+  for (const [filename, data] of entries) {
     assert.match(filename, /^[a-zA-Z0-9._-]+$/);
-    const data = files[filename];
     chunks.push(
       writeTarHeader(`${directoryName}/${filename}`, data.byteLength, "0"),
     );

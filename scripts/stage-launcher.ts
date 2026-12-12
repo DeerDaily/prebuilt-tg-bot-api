@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { mkdir } from "node:fs/promises";
 import process from "node:process";
 import {
   checkVersions,
   expectedOptionalDependencies,
 } from "./check-versions.ts";
-import { command, isMain } from "./command.ts";
+import { isMain } from "./command.ts";
+import { readLauncherManifest, readUpstreamPin } from "./manifests.ts";
 import {
   assertMainReleaseContext,
   checkPinnedBinariesLive,
@@ -14,6 +14,7 @@ import {
   distTagFor,
   lookupPublicVersion,
   PACKAGES_DIR,
+  packPackage,
   readStagedTarball,
   type StagedPackage,
   stagePackages,
@@ -32,16 +33,8 @@ async function main(): Promise<void> {
   });
   await checkVersions();
 
-  const upstream = JSON.parse(await readFile("upstream.json", "utf8")) as {
-    version: string;
-  };
-  const manifest = JSON.parse(
-    await readFile("dist/npm-launcher/package.json", "utf8"),
-  ) as {
-    name: string;
-    version: string;
-    optionalDependencies?: Record<string, string>;
-  };
+  const upstream = await readUpstreamPin("upstream.json");
+  const manifest = await readLauncherManifest("dist/npm-launcher/package.json");
   assert.equal(manifest.name, LAUNCHER_PACKAGE);
   assert.deepEqual(
     manifest.optionalDependencies,
@@ -51,41 +44,14 @@ async function main(): Promise<void> {
   const binaryVersion = upstream.version;
 
   await mkdir(PACKAGES_DIR, { recursive: true });
-  const info = (
-    JSON.parse(
-      await command("npm", [
-        "pack",
-        "./dist/npm-launcher",
-        "--ignore-scripts",
-        "--json",
-        "--pack-destination",
-        resolve(PACKAGES_DIR),
-      ]),
-    ) as Record<string, { filename: string; integrity: string; shasum: string }>
-  )[manifest.name];
-  assert.ok(info, `Missing npm pack metadata for ${manifest.name}`);
-  assert.equal(
-    typeof info.filename,
-    "string",
-    `Missing filename from npm pack for ${manifest.name}`,
-  );
-  assert.equal(
-    typeof info.integrity,
-    "string",
-    `Missing integrity from npm pack for ${manifest.name}`,
-  );
-  assert.equal(
-    typeof info.shasum,
-    "string",
-    `Missing shasum from npm pack for ${manifest.name}`,
-  );
+  const packed = await packPackage("dist/npm-launcher", PACKAGES_DIR, manifest);
   const launcherPkg: StagedPackage = {
-    name: manifest.name,
-    version: manifest.version,
-    filename: info.filename,
-    integrity: info.integrity,
-    shasum: info.shasum,
-    tag: distTagFor(manifest.version),
+    name: packed.name,
+    version: packed.version,
+    filename: packed.filename,
+    integrity: packed.integrity,
+    shasum: packed.shasum,
+    tag: distTagFor(packed.version),
   };
   verifyTarball(launcherPkg, await readStagedTarball(launcherPkg));
 
@@ -161,8 +127,13 @@ async function main(): Promise<void> {
   await writeSummary(result.outcomes, [
     `All four pinned binary packages (\`${binaryVersion}\`) are live on npm.`,
   ]);
+  const staged = result.outcomes[0];
+  assert.ok(
+    staged?.status === "staged",
+    `Expected staged outcome for ${launcherPkg.name}@${launcherPkg.version}`,
+  );
   console.log(
-    `Staged ${launcherPkg.name}@${launcherPkg.version} (stage ${result.outcomes[0]?.stageId}).`,
+    `Staged ${launcherPkg.name}@${launcherPkg.version} (stage ${staged.stageId}).`,
   );
 }
 

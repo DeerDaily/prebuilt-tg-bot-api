@@ -5,7 +5,6 @@ import {
   copyFile,
   mkdir,
   mkdtemp,
-  readFile,
   rm,
   writeFile,
 } from "node:fs/promises";
@@ -13,9 +12,13 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
-import type { PackedPackage } from "./assemble.ts";
-import { command } from "./command.ts";
+import {
+  type PackedPackage,
+  readBinaryManifest,
+  readLauncherManifest,
+} from "./manifests.ts";
 import { configureDenoTestRegistry, testRegistry } from "./registry.ts";
+import { packPackage } from "./release.ts";
 import { LAUNCHER_PACKAGE, TARGETS, targetById, targetFor } from "./targets.ts";
 import {
   childStatus,
@@ -366,44 +369,16 @@ try {
     } else {
       await writePosixFixtureBinary(binPath, fixtureServer);
     }
-    const manifest = JSON.parse(
-      await readFile(join(stage, "package.json"), "utf8"),
-    );
-    const info = JSON.parse(
-      await command(
-        "npm",
-        ["pack", "--ignore-scripts", "--json", "--pack-destination", tarballs],
-        { cwd: stage },
-      ),
-    )[manifest.name];
-    packages.push({
-      name: manifest.name,
-      version: manifest.version,
-      manifest,
-      filename: info.filename,
-      integrity: info.integrity,
-      shasum: info.shasum,
-    });
+    const manifest = await readBinaryManifest(join(stage, "package.json"));
+    packages.push(await packPackage(stage, tarballs, manifest));
   }
 
-  const launcherManifest = JSON.parse(
-    await readFile("dist/npm-launcher/package.json", "utf8"),
+  const launcherManifest = await readLauncherManifest(
+    "dist/npm-launcher/package.json",
   );
-  const launcherInfo = JSON.parse(
-    await command(
-      "npm",
-      ["pack", "--ignore-scripts", "--json", "--pack-destination", tarballs],
-      { cwd: resolve("dist/npm-launcher") },
-    ),
-  )[launcherManifest.name];
-  packages.push({
-    name: launcherManifest.name,
-    version: launcherManifest.version,
-    manifest: launcherManifest,
-    filename: launcherInfo.filename,
-    integrity: launcherInfo.integrity,
-    shasum: launcherInfo.shasum,
-  });
+  packages.push(
+    await packPackage("dist/npm-launcher", tarballs, launcherManifest),
+  );
 
   const downloaded = new Set<string>();
   const registry = await testRegistry(packages, tarballs, (name) =>

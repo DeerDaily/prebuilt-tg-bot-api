@@ -5,6 +5,11 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { bump, validatePin } from "./bump-upstream.ts";
 import { checkVersions } from "./check-versions.ts";
+import {
+  readBinaryManifest,
+  readLauncherManifest,
+  readUpstreamPin,
+} from "./manifests.ts";
 import { TARGETS } from "./targets.ts";
 import {
   compareBaseVersions,
@@ -35,14 +40,14 @@ test("version advancement rejects rollback while preserving release rebuilds", (
     ["10.3.0", "10.2.9"],
     ["10.3.0-build.2", "10.3.0-build.1"],
     ["10.3.0-build.2", "10.3.0-build.2"],
-  ])
+  ] as const)
     assert.throws(() => validateVersionAdvance(old, next));
   for (const [old, next] of [
     ["10.3.0", "10.3.0-build.1"],
     ["10.3.0-build.2", "10.3.0-build.10"],
     ["10.3.0-build.2", "10.3.0"],
     ["10.3.0-build.2", "10.4.0"],
-  ])
+  ] as const)
     validateVersionAdvance(old, next);
 });
 
@@ -124,9 +129,7 @@ async function bumpFixture() {
     await fs.mkdir(dirname(destination), { recursive: true });
     await fs.copyFile(file, destination);
   }
-  const pin = JSON.parse(
-    await fs.readFile(join(root, "upstream.json"), "utf8"),
-  );
+  const pin = await readUpstreamPin(join(root, "upstream.json"));
   const [major, minor] = versionParts(pin.version).base;
   // The watcher runs these tests after updating the checkout's upstream pin.
   return {
@@ -184,8 +187,9 @@ test("checkVersions rejects a mismatched optionalDependencies version pin or ext
     const { root } = await bumpFixture();
     try {
       const launcherPath = join(root, "packages/launcher/package.json");
-      const launcher = JSON.parse(await fs.readFile(launcherPath, "utf8"));
-      mutate(launcher);
+      const launcher = await readLauncherManifest(launcherPath);
+      assert.ok(launcher.optionalDependencies);
+      mutate({ optionalDependencies: launcher.optionalDependencies });
       await fs.writeFile(launcherPath, JSON.stringify(launcher), "utf8");
       await assert.rejects(() => checkVersions(root));
     } finally {
@@ -198,13 +202,13 @@ test("a bump updates launcher metadata and validates even the no-op path", async
   const { root, version, tag } = await bumpFixture();
   try {
     const launcherPath = join(root, "packages/launcher/package.json");
-    const beforeLauncher = JSON.parse(await fs.readFile(launcherPath, "utf8"));
+    const beforeLauncher = await readLauncherManifest(launcherPath);
     await bump("b".repeat(40), version, tag, root);
     await checkVersions(root);
-    const afterLauncher = JSON.parse(await fs.readFile(launcherPath, "utf8"));
+    const afterLauncher = await readLauncherManifest(launcherPath);
     for (const target of TARGETS) {
       assert.equal(
-        afterLauncher.optionalDependencies[target.packageName],
+        afterLauncher.optionalDependencies?.[target.packageName],
         version,
       );
     }
@@ -216,7 +220,7 @@ test("a bump updates launcher metadata and validates even the no-op path", async
       root,
       `packages/binaries/${TARGETS[0].id}/package.json`,
     );
-    const targetManifest = JSON.parse(await fs.readFile(targetPath, "utf8"));
+    const targetManifest = await readBinaryManifest(targetPath);
     targetManifest.version = "9.0.0";
     await fs.writeFile(targetPath, JSON.stringify(targetManifest), "utf8");
     await assert.rejects(() => bump("b".repeat(40), version, tag, root));

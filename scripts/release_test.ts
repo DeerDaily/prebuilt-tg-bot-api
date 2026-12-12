@@ -38,6 +38,12 @@ function binaryPackages(version = "10.3.0"): StagedPackage[] {
   }));
 }
 
+function at<T>(items: readonly T[], index: number): T {
+  const value = items[index];
+  assert.ok(value !== undefined, `Expected item at index ${index}`);
+  return value;
+}
+
 const receipt = (pkg: StagedPackage, id = stageId) =>
   JSON.stringify({ [pkg.name]: { ...pkg, stageId: id } });
 
@@ -58,7 +64,7 @@ test("distTagFor selects latest for stable and build for -build.N", () => {
 });
 
 test("tarball verification and npm receipts reject changed bytes", () => {
-  const pkg = binaryPackages()[0];
+  const pkg = at(binaryPackages(), 0);
   verifyTarball(pkg, bytes);
   assert.throws(() => verifyTarball(pkg, new TextEncoder().encode("changed")));
   assert.throws(() => verifyTarball({ ...pkg, shasum: "0".repeat(40) }, bytes));
@@ -67,6 +73,8 @@ test("tarball verification and npm receipts reject changed bytes", () => {
   assert.throws(() =>
     stageReceipt(receipt({ ...pkg, ...hashes(new Uint8Array([1])) }), pkg),
   );
+  assert.throws(() => stageReceipt("not-json", pkg), /Invalid JSON/);
+  assert.throws(() => stageReceipt("null", pkg), /expected a JSON object/);
 });
 
 test("lookupPublicVersion distinguishes confirmed 404, live 200, and registry errors", async () => {
@@ -114,7 +122,7 @@ test("stagePackages preserves earlier stage IDs and SHA-512 integrities when a l
   const ids = [
     "01234567-89ab-4cde-8012-3456789abcd1",
     "01234567-89ab-4cde-8012-3456789abcd2",
-  ];
+  ] as const;
   let index = 0;
   const result = await stagePackages(packages, {
     dryRun: false,
@@ -129,7 +137,7 @@ test("stagePackages preserves earlier stage IDs and SHA-512 integrities when a l
           ),
         );
       }
-      return Promise.resolve(receipt(pkg, ids[index++]));
+      return Promise.resolve(receipt(pkg, at(ids, index++)));
     },
     onOutcome: (outcomes) => {
       snapshots.push(outcomes);
@@ -137,12 +145,14 @@ test("stagePackages preserves earlier stage IDs and SHA-512 integrities when a l
   });
   assert.ok(result.error);
   assert.match(result.error.message, /Pending stage conflict/);
-  assert.match(result.error.message, new RegExp(packages[2].name));
+  assert.match(result.error.message, new RegExp(at(packages, 2).name));
   assert.match(result.error.message, /runs\/42/);
-  assert.equal(result.outcomes.length, 3);
-  assert.equal(result.outcomes[0].stageId, ids[0]);
-  assert.equal(result.outcomes[1].stageId, ids[1]);
-  assert.equal(result.outcomes[2].status, "pending-conflict");
+  assert.deepEqual(
+    result.outcomes.map((outcome) => outcome.status),
+    ["staged", "staged", "pending-conflict"],
+  );
+  assert.equal(at(result.outcomes, 0).stageId, ids[0]);
+  assert.equal(at(result.outcomes, 1).stageId, ids[1]);
   assert.equal(snapshots.length, 3);
 
   const summary = formatStageSummary({
@@ -155,7 +165,7 @@ test("stagePackages preserves earlier stage IDs and SHA-512 integrities when a l
   assert.match(summary, new RegExp(ids[1]));
   assert.match(
     summary,
-    new RegExp(packages[0].integrity.replace(/[+/=]/g, "\\$&")),
+    new RegExp(at(packages, 0).integrity.replace(/[+/=]/g, "\\$&")),
   );
   assert.match(summary, /Staged Packages/);
 });
@@ -205,7 +215,7 @@ test("stagePackages skips identical live versions, stops on integrity mismatch, 
 });
 
 test("stagePackages verifies tarball bytes immediately before invoking stage", async () => {
-  const pkg = binaryPackages()[0];
+  const pkg = at(binaryPackages(), 0);
   let stageCalls = 0;
 
   const tamperedResult = await stagePackages([pkg], {
@@ -221,8 +231,10 @@ test("stagePackages verifies tarball bytes immediately before invoking stage", a
   assert.ok(tamperedResult.error);
   assert.match(tamperedResult.error.message, /Tarball changed/);
   assert.equal(stageCalls, 0);
-  assert.equal(tamperedResult.outcomes.length, 1);
-  assert.equal(tamperedResult.outcomes[0].status, "error");
+  assert.deepEqual(
+    tamperedResult.outcomes.map((outcome) => outcome.status),
+    ["error"],
+  );
 
   const shasumMismatchResult = await stagePackages(
     [{ ...pkg, shasum: "0".repeat(40) }],
@@ -243,10 +255,11 @@ test("stagePackages verifies tarball bytes immediately before invoking stage", a
 
 test("stagePackages supports noop on live integrity mismatch and beforeStage gating", async () => {
   const packages = binaryPackages();
+  const firstPkg = at(packages, 0);
   let stageCalls = 0;
   let beforeStageCalls = 0;
 
-  const noopResult = await stagePackages([packages[0]], {
+  const noopResult = await stagePackages([firstPkg], {
     dryRun: false,
     onLiveMismatch: "noop",
     lookup: (pkg) => Promise.resolve(liveResponse(pkg, "sha512-different")),
@@ -264,12 +277,17 @@ test("stagePackages supports noop on live integrity mismatch and beforeStage gat
   assert.equal(noopResult.blocked, undefined);
   assert.equal(beforeStageCalls, 0);
   assert.equal(stageCalls, 0);
-  assert.equal(noopResult.outcomes.length, 1);
-  assert.equal(noopResult.outcomes[0].status, "live");
-  assert.match(noopResult.outcomes[0].detail ?? "", /version unchanged; no-op/);
+  assert.deepEqual(
+    noopResult.outcomes.map((outcome) => outcome.status),
+    ["live"],
+  );
+  assert.match(
+    at(noopResult.outcomes, 0).detail ?? "",
+    /version unchanged; no-op/,
+  );
 
   const blockedNotes = ["Waiting for pinned binaries."];
-  const blockedResult = await stagePackages([packages[0]], {
+  const blockedResult = await stagePackages([firstPkg], {
     dryRun: true,
     lookup: () => Promise.resolve({ status: "absent" }),
     readTarball: () => Promise.resolve(bytes),
@@ -307,7 +325,7 @@ test("stagePackages supports noop on live integrity mismatch and beforeStage gat
   assert.equal(beforeStageCalls, 1);
   assert.equal(passThroughResult.outcomes.length, packages.length);
 
-  const errorResult = await stagePackages([packages[0]], {
+  const errorResult = await stagePackages([firstPkg], {
     dryRun: false,
     lookup: () => Promise.resolve({ status: "absent" }),
     readTarball: () => Promise.resolve(bytes),
@@ -319,10 +337,13 @@ test("stagePackages supports noop on live integrity mismatch and beforeStage gat
   });
   assert.ok(errorResult.error);
   assert.match(errorResult.error.message, /HTTP 502/);
-  assert.equal(errorResult.outcomes.length, 1);
-  assert.equal(errorResult.outcomes[0].status, "error");
-  assert.equal(errorResult.outcomes[0].pkg.name, packages[0].name);
-  assert.match(errorResult.outcomes[0].detail ?? "", /HTTP 502/);
+  assert.deepEqual(
+    errorResult.outcomes.map((outcome) => outcome.status),
+    ["error"],
+  );
+  const firstError = at(errorResult.outcomes, 0);
+  assert.equal(firstError.pkg.name, firstPkg.name);
+  assert.match(firstError.detail ?? "", /HTTP 502/);
   assert.equal(stageCalls, 0);
 });
 
@@ -485,7 +506,7 @@ test("createDeterministicTarGz produces identical bytes across calls and extract
 });
 
 test("stagePublishArgs enforces provenance, ignore-scripts, public access, registry, and tag for latest and build", () => {
-  const latestPkg = binaryPackages("10.3.0")[0];
+  const latestPkg = at(binaryPackages("10.3.0"), 0);
   assert.deepEqual(stagePublishArgs(latestPkg, "custom-packages"), [
     "stage",
     "publish",
@@ -501,7 +522,7 @@ test("stagePublishArgs enforces provenance, ignore-scripts, public access, regis
     "--json",
   ]);
 
-  const buildPkg = binaryPackages("10.3.0-build.1")[0];
+  const buildPkg = at(binaryPackages("10.3.0-build.1"), 0);
   assert.deepEqual(stagePublishArgs(buildPkg), [
     "stage",
     "publish",
@@ -522,7 +543,7 @@ test("writeStageSummary and createSummaryWriter create parent directories and wr
   const root = await mkdtemp(join(tmpdir(), "bot-api-summary-test-"));
   const destination = join(root, "nested", "stage-summary.md");
   try {
-    const pkg = binaryPackages()[0];
+    const pkg = at(binaryPackages(), 0);
     const options = {
       title: "Launcher package stage summary",
       commit: "a".repeat(40),

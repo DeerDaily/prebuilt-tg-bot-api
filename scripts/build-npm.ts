@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import type ts from "typescript";
 import { checkVersions } from "./check-versions.ts";
 import { command, isMain } from "./command.ts";
+import { readLauncherManifest } from "./manifests.ts";
 
 function isRewritableRelativeTs(specifier: string): boolean {
   return (
@@ -100,9 +101,7 @@ export async function rewriteDeclarationFiles(
 
 export async function buildLauncher(): Promise<void> {
   await checkVersions();
-  const manifest = JSON.parse(
-    await readFile("packages/launcher/package.json", "utf8"),
-  ) as Record<string, unknown>;
+  const manifest = await readLauncherManifest("packages/launcher/package.json");
 
   await rm("dist/npm-launcher", { recursive: true, force: true });
   const tsc = fileURLToPath(

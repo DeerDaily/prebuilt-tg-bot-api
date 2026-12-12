@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
-import type { PackedPackage } from "./assemble.ts";
 import { runCommand } from "./command.ts";
+import { readLauncherManifest, readPackedPackages } from "./manifests.ts";
 import { installFromTestRegistry, testRegistry } from "./registry.ts";
 import { PACKAGES_DIR } from "./release.ts";
 import { LAUNCHER_PACKAGE, targetById } from "./targets.ts";
@@ -16,12 +16,8 @@ assert.equal(
   "linux",
   `Alpine smoke requires a linux target, got ${target.id}`,
 );
-const launcher = JSON.parse(
-  await readFile("packages/launcher/package.json", "utf8"),
-) as { version: string };
-const packages = JSON.parse(
-  await readFile("dist/packages.json", "utf8"),
-) as PackedPackage[];
+const launcher = await readLauncherManifest("packages/launcher/package.json");
+const packages = await readPackedPackages("dist/packages.json");
 const root = await mkdtemp(join(tmpdir(), "bot-api-alpine-smoke-"));
 try {
   const downloaded = new Set<string>();

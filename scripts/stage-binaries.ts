@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import process from "node:process";
-import { assemble, type PackedPackage } from "./assemble.ts";
+import { assemble } from "./assemble.ts";
 import { command, isMain } from "./command.ts";
+import { readPackedPackages, readUpstreamPin } from "./manifests.ts";
 import {
   assertMainReleaseContext,
   binaryPackageNames,
@@ -113,9 +114,7 @@ async function main(): Promise<void> {
     commit,
     dryRun,
   });
-  const upstream = JSON.parse(await readFile("upstream.json", "utf8")) as {
-    version: string;
-  };
+  const upstream = await readUpstreamPin("upstream.json");
 
   await assemble({ includeLauncher: false });
 
@@ -129,9 +128,7 @@ async function main(): Promise<void> {
     assets[entry.name] = createHash("sha256").update(bytes).digest("hex");
   }
 
-  const packed = JSON.parse(
-    await readFile("dist/packages.json", "utf8"),
-  ) as PackedPackage[];
+  const packed = await readPackedPackages("dist/packages.json");
   const packages: StagedPackage[] = [];
   for (const name of binaryPackageNames()) {
     const pkg = packed.find((item) => item.name === name);

@@ -4,6 +4,11 @@ import { join } from "node:path";
 import process from "node:process";
 import { checkVersions } from "./check-versions.ts";
 import { isMain } from "./command.ts";
+import {
+  parseBinaryManifest,
+  parseLauncherManifest,
+  parseUpstreamPin,
+} from "./manifests.ts";
 import { TARGETS } from "./targets.ts";
 import {
   parseUpstreamVersion,
@@ -49,17 +54,29 @@ export async function bump(
     original.set(path, text);
     return text;
   };
-  const read = async (path: string) => JSON.parse(await readText(path));
   const update = (path: string, value: unknown) =>
     updates.set(path, `${JSON.stringify(value, null, 2)}\n`);
-  const pin = await read("upstream.json");
+  const pin = parseUpstreamPin(
+    await readText("upstream.json"),
+    join(root, "upstream.json"),
+  );
   if (pin.ref === ref && pin.version === version && pin.tag === tag) return;
   validateVersionAdvance(pin.version, version);
-  const launcher = await read("packages/launcher/package.json");
+  const launcher = parseLauncherManifest(
+    await readText("packages/launcher/package.json"),
+    join(root, "packages/launcher/package.json"),
+  );
+  assert.ok(
+    launcher.optionalDependencies,
+    "Launcher package.json must declare optionalDependencies",
+  );
   for (const target of TARGETS) {
     const name = target.packageName;
     const path = `packages/binaries/${target.id}/package.json`;
-    const manifest = await read(path);
+    const manifest = parseBinaryManifest(
+      await readText(path),
+      join(root, path),
+    );
     manifest.version = version;
     update(path, manifest);
     launcher.optionalDependencies[name] = version;
@@ -102,5 +119,9 @@ export async function bump(
 }
 if (isMain(import.meta)) {
   const [ref, version, tag] = process.argv.slice(2);
+  assert.ok(
+    ref && version,
+    "Usage: node scripts/bump-upstream.ts <commit-sha> <version> [tag]",
+  );
   await bump(ref, version, tag ?? null);
 }

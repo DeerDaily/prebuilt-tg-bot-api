@@ -161,7 +161,8 @@ function probe(
 /** @internal */
 export function readinessHost(host = "127.0.0.1"): string {
   if (isIP(host) === 4 && host === "0.0.0.0") return "127.0.0.1";
-  if (isIP(host) === 6 && /^[0:.]+$/.test(host.split("%")[0])) return "::1";
+  const baseHost = host.split("%", 1)[0] ?? host;
+  if (isIP(host) === 6 && /^[0:.]+$/.test(baseHost)) return "::1";
   return host;
 }
 

@@ -4,14 +4,21 @@ import { once } from "node:events";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer as createListener } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
-const mod = await import("../dist/npm-launcher/mod.js");
+const modUrl = new URL("../dist/npm-launcher/mod.js", import.meta.url).href;
+const mod = /** @type {typeof import("../packages/launcher/mod.ts")} */ (
+  await import(modUrl)
+);
 const { startBotApiServer } = mod;
-const cli = resolve("dist/npm-launcher/cli.js");
+const cli = fileURLToPath(
+  new URL("../dist/npm-launcher/cli.js", import.meta.url),
+);
 
+/** @param {string} value */
 function shQuote(value) {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
@@ -20,11 +27,19 @@ async function unusedPort() {
   const listener = createListener();
   listener.listen(0, "127.0.0.1");
   await once(listener, "listening");
-  const port = listener.address().port;
+  const address = listener.address();
+  if (!address || typeof address === "string") {
+    throw new Error("Expected TCP address");
+  }
+  const { port } = address;
   await new Promise((resolvePromise) => listener.close(resolvePromise));
   return port;
 }
 
+/**
+ * @param {string[]} args
+ * @param {{ detached?: boolean }} [options]
+ */
 function launch(args, options = {}) {
   return spawn(process.execPath, [cli, ...args], {
     env: {
@@ -32,8 +47,8 @@ function launch(args, options = {}) {
       TELEGRAM_BOT_API_BINARY: process.execPath,
       BOT_API_TEST_VALUE: "inherited",
     },
-    stdio: ["ignore", "pipe", "pipe"],
     ...options,
+    stdio: ["ignore", "pipe", "pipe"],
   });
 }
 
@@ -69,14 +84,17 @@ test("Node CLI delivers terminal Ctrl+C to the server once", {
     ],
     { detached: true },
   );
+  /** @type {number | undefined} */
   let server;
   let output = "";
   child.stdout.on("data", (chunk) => (output += chunk));
+  const childPid = child.pid;
+  assert.ok(childPid !== undefined);
   try {
     server = Number(String((await once(child.stdout, "data"))[0]).trim());
     const group = execFileSync("ps", ["-o", "pgid=", "-p", String(server)]);
-    assert.notEqual(Number(String(group).trim()), child.pid);
-    process.kill(-child.pid, "SIGINT");
+    assert.notEqual(Number(String(group).trim()), childPid);
+    process.kill(-childPid, "SIGINT");
     assert.equal((await once(child, "close"))[0], 0);
     assert.match(output, /\nsignals 1\n$/);
   } finally {
@@ -88,7 +106,7 @@ test("Node CLI delivers terminal Ctrl+C to the server once", {
         new Promise((resolve) => setTimeout(resolve, 300)),
       ]);
     }
-    for (const pid of [-child.pid, server]) {
+    for (const pid of [-childPid, server]) {
       try {
         if (pid) process.kill(pid, "SIGKILL");
       } catch {
@@ -140,6 +158,7 @@ test("Node API readiness and forced shutdown", {
 
     const previous = process.env.TELEGRAM_BOT_API_BINARY;
     process.env.TELEGRAM_BOT_API_BINARY = wrapper;
+    /** @type {import("../packages/launcher/mod.ts").BotApiServer} */
     let server;
     try {
       server = startBotApiServer({
@@ -153,12 +172,11 @@ test("Node API readiness and forced shutdown", {
       else process.env.TELEGRAM_BOT_API_BINARY = previous;
     }
 
-    let pid;
     let stopped = false;
     try {
       await server.ready();
-      pid = server.pid;
-      assert.ok(pid > 0);
+      const pid = server.pid;
+      assert.ok(pid !== undefined && pid > 0);
       const stopStarted = performance.now();
       await server.stop();
       stopped = true;
@@ -183,6 +201,7 @@ test("Node API reports early binary exit through public entrypoint", {
   const port = await unusedPort();
   const previous = process.env.TELEGRAM_BOT_API_BINARY;
   process.env.TELEGRAM_BOT_API_BINARY = process.execPath;
+  /** @type {import("../packages/launcher/mod.ts").BotApiServer} */
   let server;
   try {
     server = startBotApiServer({

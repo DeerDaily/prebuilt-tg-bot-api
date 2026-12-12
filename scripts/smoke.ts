@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import process from "node:process";
 import { type CommandOptions, command, runCommand } from "./command.ts";
+import {
+  readLauncherManifest,
+  readPackedPackages,
+  readUpstreamPin,
+} from "./manifests.ts";
 import { installFromTestRegistry, testRegistry } from "./registry.ts";
 import { LAUNCHER_PACKAGE, targetById } from "./targets.ts";
 
@@ -25,11 +29,9 @@ if (process.env.CI !== "true") {
 const targetEnv = process.env.BOT_API_TEST_TARGET;
 assert.ok(targetEnv, "BOT_API_TEST_TARGET must be set");
 const target = targetById(targetEnv);
-const pin = JSON.parse(await readFile("upstream.json", "utf8"));
-const launcher = JSON.parse(
-  await readFile("packages/launcher/package.json", "utf8"),
-);
-const packages = JSON.parse(await readFile("dist/packages.json", "utf8"));
+const pin = await readUpstreamPin("upstream.json");
+const launcher = await readLauncherManifest("packages/launcher/package.json");
+const packages = await readPackedPackages("dist/packages.json");
 const registry = await testRegistry(packages);
 const directory = resolve(`dist/smoke-${target.id}`);
 try {

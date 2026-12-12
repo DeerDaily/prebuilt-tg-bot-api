@@ -13,18 +13,18 @@ import { join, resolve } from "node:path";
 import process from "node:process";
 import { buildLauncher } from "./build-npm.ts";
 import { checkVersions } from "./check-versions.ts";
-import { command, isMain } from "./command.ts";
-import { createDeterministicTarGz, PACKAGES_DIR } from "./release.ts";
+import { isMain } from "./command.ts";
+import {
+  type PackedPackage,
+  readBinaryManifest,
+  readLauncherManifest,
+} from "./manifests.ts";
+import {
+  createDeterministicTarGz,
+  PACKAGES_DIR,
+  packPackage,
+} from "./release.ts";
 import { TARGETS } from "./targets.ts";
-
-export interface PackedPackage {
-  name: string;
-  version: string;
-  filename: string;
-  integrity: string;
-  shasum: string;
-  manifest: Record<string, unknown>;
-}
 
 export async function assemble(
   options: { includeLauncher?: boolean; root?: string } = {},
@@ -46,7 +46,9 @@ export async function assemble(
     );
     licenseFiles[entry.name] = await readFile(join(licensesDir, entry.name));
   }
-  const licenses = Object.keys(licenseFiles).sort();
+  const licenseEntries = Object.entries(licenseFiles).sort(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  );
   for (const target of TARGETS) {
     const binary = target.binaryName;
     const source = join(root, `artifacts/native-${target.id}`, binary);
@@ -57,8 +59,8 @@ export async function assemble(
     const directory = join(root, `packages/binaries/${target.id}/bin`);
     const notices = join(root, `packages/binaries/${target.id}/LICENSES`);
     await mkdir(notices, { recursive: true });
-    for (const license of licenses) {
-      await writeFile(join(notices, license), licenseFiles[license]);
+    for (const [license, licenseBytes] of licenseEntries) {
+      await writeFile(join(notices, license), licenseBytes);
     }
     await mkdir(directory, { recursive: true });
     await copyFile(source, join(directory, binary));
@@ -85,49 +87,17 @@ export async function assemble(
     await buildLauncher();
   }
   const packed: PackedPackage[] = [];
-  const directories = [
-    ...TARGETS.map((target) => join(root, `packages/binaries/${target.id}`)),
-    ...(includeLauncher ? [join(root, "dist/npm-launcher")] : []),
-  ];
-  for (const directory of directories) {
-    const manifest = JSON.parse(
-      await readFile(join(directory, "package.json"), "utf8"),
+  for (const target of TARGETS) {
+    const directory = join(root, `packages/binaries/${target.id}`);
+    const manifest = await readBinaryManifest(join(directory, "package.json"));
+    packed.push(await packPackage(directory, packagesDir, manifest));
+  }
+  if (includeLauncher) {
+    const directory = join(root, "dist/npm-launcher");
+    const manifest = await readLauncherManifest(
+      join(directory, "package.json"),
     );
-    const output = await command(
-      "npm",
-      [
-        "pack",
-        "--ignore-scripts",
-        "--json",
-        "--pack-destination",
-        resolve(packagesDir),
-      ],
-      { cwd: directory },
-    );
-    const info = JSON.parse(output)[manifest.name];
-    assert.equal(
-      typeof info?.filename,
-      "string",
-      `Missing filename from npm pack for ${manifest.name}`,
-    );
-    assert.equal(
-      typeof info?.integrity,
-      "string",
-      `Missing integrity from npm pack for ${manifest.name}`,
-    );
-    assert.equal(
-      typeof info?.shasum,
-      "string",
-      `Missing shasum from npm pack for ${manifest.name}`,
-    );
-    packed.push({
-      name: manifest.name,
-      version: manifest.version,
-      filename: info.filename,
-      integrity: info.integrity,
-      shasum: info.shasum,
-      manifest,
-    });
+    packed.push(await packPackage(directory, packagesDir, manifest));
   }
   await writeFile(
     join(root, "dist/packages.json"),

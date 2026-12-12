@@ -8,9 +8,17 @@ export const upstreamVersionPattern =
 
 const MAX_VERSION_COMPONENT = BigInt(Number.MAX_SAFE_INTEGER);
 
+export type BaseVersion = readonly [bigint, bigint, bigint];
+
 export interface ParsedUpstreamVersion {
-  base: [bigint, bigint, bigint];
+  base: BaseVersion;
   canonical: string;
+}
+
+function capture(match: RegExpMatchArray, index: number): string {
+  const value = match[index];
+  assert.ok(value !== undefined, `Missing capture group ${index}`);
+  return value;
 }
 
 export function parseUpstreamVersion(
@@ -18,8 +26,8 @@ export function parseUpstreamVersion(
 ): ParsedUpstreamVersion | undefined {
   const match = value.match(upstreamVersionPattern);
   if (!match) return undefined;
-  const major = BigInt(match[1]);
-  const minor = BigInt(match[2]);
+  const major = BigInt(capture(match, 1));
+  const minor = BigInt(capture(match, 2));
   const patch = match[3] === undefined ? 0n : BigInt(match[3]);
   if (
     major > MAX_VERSION_COMPONENT ||
@@ -38,7 +46,7 @@ export function parseCmakeVersion(
   cmake: string,
 ): ParsedUpstreamVersion | undefined {
   const match = cmake.match(/project\(TelegramBotApi VERSION ([^\s)]+)/);
-  return match ? parseUpstreamVersion(match[1]) : undefined;
+  return match ? parseUpstreamVersion(capture(match, 1)) : undefined;
 }
 
 export function compareBaseVersions(
@@ -55,7 +63,7 @@ export function compareBaseVersions(
 }
 
 export function versionParts(version: string): {
-  base: bigint[];
+  base: BaseVersion;
   build?: bigint;
 } {
   const match = version.match(binaryVersionPattern);
@@ -63,7 +71,11 @@ export function versionParts(version: string): {
     match,
     "Expected canonical x.y.z or x.y.z-build.N (no leading zeroes)",
   );
-  const base = match.slice(1, 4).map(BigInt);
+  const base: BaseVersion = [
+    BigInt(capture(match, 1)),
+    BigInt(capture(match, 2)),
+    BigInt(capture(match, 3)),
+  ];
   const build = match[4] === undefined ? undefined : BigInt(match[4]);
   for (const component of build === undefined ? base : [...base, build]) {
     assert.ok(

@@ -77,7 +77,7 @@ test("unsupported targets name the failing platform", () => {
     ["win32", "arm64"],
     ["linux", "ia32"],
     ["freebsd", "x64"],
-  ]) {
+  ] as const) {
     assert.throws(() => targetFor(os, arch), new RegExp(`${os}-${arch}`));
   }
 });

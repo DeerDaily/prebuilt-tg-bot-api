@@ -1,8 +1,8 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import type { PackedPackage } from "./assemble.ts";
 import { command } from "./command.ts";
+import type { PackedPackage } from "./manifests.ts";
 import { PACKAGES_DIR } from "./release.ts";
 import { PACKAGE_SCOPE } from "./targets.ts";
 import { closeServer } from "./test-helpers.ts";

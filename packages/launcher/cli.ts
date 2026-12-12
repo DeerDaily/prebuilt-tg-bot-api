@@ -9,11 +9,10 @@ function isMain(): boolean {
   const main = (import.meta as { main?: unknown }).main;
   if (typeof main === "boolean") return main;
   // Fallback for Node versions without import.meta.main; npm's shim links here.
+  const entry = process.argv[1];
+  if (!entry) return false;
   try {
-    return (
-      realpathSync(process.argv[1]) ===
-      realpathSync(fileURLToPath(import.meta.url))
-    );
+    return realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url));
   } catch {
     return false;
   }

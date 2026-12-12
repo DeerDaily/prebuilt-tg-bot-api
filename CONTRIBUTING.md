@@ -1,8 +1,8 @@
 # Contributing
 
 This repository packages the unmodified Telegram Bot API server with a
-TypeScript launcher for Node.js. See the [README](README.md) for usage, the
-[architecture decision](docs/adr/0001-prebuilt-binaries.md) for design
+TypeScript launcher for Node.js or Deno. See the [README](README.md) for usage,
+the [architecture decision](docs/adr/0001-prebuilt-binaries.md) for design
 rationale, and [KIV.md](KIV.md) for maintainer follow-ups.
 
 ## Development setup
@@ -13,13 +13,12 @@ run:
 ```sh
 npm ci --ignore-scripts
 npm run verify
-npm run versions
 ```
 
 `verify` checks lint rules, formatting, import order, and TypeScript types, then
-runs the launcher and script test suites. It also generates and tests the npm
-launcher. CI runs the same checks. `versions` checks that manifests and binary
-pins agree.
+runs the launcher and script test suites, including manifest, binary-pin, and
+workflow-matrix consistency checks. It also generates and tests the npm
+launcher.
 
 Biome is the project's linter and formatter. It uses the settings in
 `biome.json` and respects `.gitignore`, including generated output and binaries.
@@ -59,25 +58,19 @@ development workflow.
 | `licenses/`          | License texts bundled with native packages.                                       |
 
 Make launcher changes in the TypeScript source. `scripts/build-npm.ts`
-generates the Node package under `dist/npm-launcher/`; do not edit generated
+generates the npm package under `dist/npm-launcher/`; do not edit generated
 output. Keep the CLI's argument passthrough behavior separate from the API's
 named options.
 
 ## Validation
 
-Run `npm run verify`, `npm run versions`, and `npm run check-package` before
-submitting changes (or let CI run them on a pull request). Add or update
-relevant tests when changing launcher behavior or package resolution.
+Run `npm run verify` and `npm run check-package` before submitting changes (or
+let CI run them on a pull request). Add or update relevant tests when changing
+launcher behavior or package resolution.
 
-Ordinary CI also runs:
-
-```sh
-npm run check-package
-```
-
-This uses JavaScript-only npm fixtures and a temporary loopback registry to
-verify optional-dependency platform filtering and package installation without
-creating public registry entries.
+`npm run check-package` uses JavaScript-only npm fixtures and a temporary
+loopback registry to verify optional-dependency platform filtering and package
+installation without creating public registry entries.
 
 Native changes are validated by `build-binaries.yml` and its smoke matrix in
 GitHub Actions. The matrix checks startup and package selection across all four

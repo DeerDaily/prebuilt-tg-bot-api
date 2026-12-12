@@ -18,10 +18,10 @@
     }
   },
   "files": [
-    "*.js",
+    "cli.js",
+    "mod.js",
     "mod.d.ts",
     "src/*.js",
-    "src/api.d.ts",
     "README.md",
     "LICENSE"
   ],

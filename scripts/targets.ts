@@ -2,7 +2,6 @@
 import {
   LAUNCHER_PACKAGE,
   TARGETS,
-  type Target,
   type TargetInfo,
   targetById,
   targetFor,
@@ -10,14 +9,7 @@ import {
 
 // biome-ignore-end lint/style/noRestrictedImports: end TARGETS re-export exemption
 
-export {
-  LAUNCHER_PACKAGE,
-  TARGETS,
-  type Target,
-  type TargetInfo,
-  targetById,
-  targetFor,
-};
+export { LAUNCHER_PACKAGE, TARGETS, type TargetInfo, targetById, targetFor };
 
 export const PACKAGE_SCOPE = LAUNCHER_PACKAGE.slice(
   0,

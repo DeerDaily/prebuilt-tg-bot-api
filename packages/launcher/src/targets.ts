@@ -1,56 +1,48 @@
 export const LAUNCHER_PACKAGE = "@deerdaily/bot-api";
 
-interface TargetDescriptor {
-  readonly id: string;
-  readonly os: string;
-  readonly cpu: string;
-  readonly packageName: string;
-  readonly binaryName: string;
-  readonly releaseAssetName: string;
+type BinaryExt<Os extends string> = Os extends "win32" ? ".exe" : "";
+
+interface TargetDescriptor<
+  Os extends string = string,
+  Cpu extends string = string,
+> {
+  readonly id: `${Os}-${Cpu}`;
+  readonly os: Os;
+  readonly cpu: Cpu;
+  readonly packageName: `${typeof LAUNCHER_PACKAGE}-${Os}-${Cpu}`;
+  readonly binaryName: `telegram-bot-api${BinaryExt<Os>}`;
+  readonly releaseAssetName: `telegram-bot-api-${Os}-${Cpu}${BinaryExt<Os>}`;
+}
+
+function defineTarget<const Os extends string, const Cpu extends string>(
+  os: Os,
+  cpu: Cpu,
+): TargetDescriptor<Os, Cpu> {
+  const id = `${os}-${cpu}` as const;
+  const ext = (os === "win32" ? ".exe" : "") as BinaryExt<Os>;
+  return {
+    id,
+    os,
+    cpu,
+    packageName: `${LAUNCHER_PACKAGE}-${id}`,
+    binaryName: `telegram-bot-api${ext}`,
+    releaseAssetName: `telegram-bot-api-${id}${ext}`,
+  };
 }
 
 export const TARGETS = [
-  {
-    id: "linux-x64",
-    os: "linux",
-    cpu: "x64",
-    packageName: "@deerdaily/bot-api-linux-x64",
-    binaryName: "telegram-bot-api",
-    releaseAssetName: "telegram-bot-api-linux-x64",
-  },
-  {
-    id: "linux-arm64",
-    os: "linux",
-    cpu: "arm64",
-    packageName: "@deerdaily/bot-api-linux-arm64",
-    binaryName: "telegram-bot-api",
-    releaseAssetName: "telegram-bot-api-linux-arm64",
-  },
-  {
-    id: "darwin-arm64",
-    os: "darwin",
-    cpu: "arm64",
-    packageName: "@deerdaily/bot-api-darwin-arm64",
-    binaryName: "telegram-bot-api",
-    releaseAssetName: "telegram-bot-api-darwin-arm64",
-  },
-  {
-    id: "win32-x64",
-    os: "win32",
-    cpu: "x64",
-    packageName: "@deerdaily/bot-api-win32-x64",
-    binaryName: "telegram-bot-api.exe",
-    releaseAssetName: "telegram-bot-api-win32-x64.exe",
-  },
-] as const satisfies readonly TargetDescriptor[];
+  defineTarget("linux", "x64"),
+  defineTarget("linux", "arm64"),
+  defineTarget("darwin", "arm64"),
+  defineTarget("win32", "x64"),
+] as const;
 
-export type Target = (typeof TARGETS)[number]["id"];
 export type TargetInfo = (typeof TARGETS)[number];
 
-/** Return the npm platform suffix, rejecting unsupported combinations. */
-export function targetFor(platform: string, arch: string): Target {
+/** Return the target descriptor for a Node platform/arch pair. */
+export function targetFor(platform: string, arch: string): TargetInfo {
   const match = TARGETS.find((t) => t.os === platform && t.cpu === arch);
-  if (match) return match.id;
+  if (match) return match;
   throw new Error(
     `Unsupported Telegram Bot API target: ${platform}-${arch}. Set TELEGRAM_BOT_API_BINARY to a custom build.`,
   );

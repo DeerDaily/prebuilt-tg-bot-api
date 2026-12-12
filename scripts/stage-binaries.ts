@@ -8,17 +8,16 @@ import { readPackedPackages, readUpstreamPin } from "./manifests.ts";
 import {
   assertMainReleaseContext,
   binaryPackageNames,
-  createSummaryWriter,
-  distTagFor,
   type GitHubRelease,
-  lookupPublicVersion,
   planDraftRelease,
   readStagedTarball,
   repository,
   type StagedPackage,
-  stagePackages,
-  stageTarball,
+  type StageOutcome,
+  stageBinaryBatch,
+  toStagedPackage,
   verifyTarball,
+  writeStageSummary,
 } from "./release.ts";
 
 async function verifyTagPointsToCommit(
@@ -109,11 +108,14 @@ async function createOrUpdateDraftRelease(
 async function main(): Promise<void> {
   const dryRun = process.env.DRY_RUN === "true";
   const { commit, runUrl } = assertMainReleaseContext(dryRun);
-  const writeSummary = createSummaryWriter({
-    title: "Binary packages stage summary",
-    commit,
-    dryRun,
-  });
+  const writeSummary = (outcomes: StageOutcome[], notes?: string[]) =>
+    writeStageSummary({
+      title: "Binary packages stage summary",
+      commit,
+      dryRun,
+      outcomes,
+      notes,
+    });
   const upstream = await readUpstreamPin("upstream.json");
 
   await assemble({ includeLauncher: false });
@@ -129,8 +131,14 @@ async function main(): Promise<void> {
   }
 
   const packed = await readPackedPackages("dist/packages.json");
+  const expectedNames = binaryPackageNames();
+  assert.equal(
+    packed.length,
+    expectedNames.length,
+    `Expected ${expectedNames.length} assembled binary packages, got ${packed.length}`,
+  );
   const packages: StagedPackage[] = [];
-  for (const name of binaryPackageNames()) {
+  for (const name of expectedNames) {
     const pkg = packed.find((item) => item.name === name);
     assert.ok(pkg, `Missing assembled package ${name}`);
     assert.equal(
@@ -138,24 +146,14 @@ async function main(): Promise<void> {
       upstream.version,
       `${name} version must match upstream.json`,
     );
-    const staged: StagedPackage = {
-      name: pkg.name,
-      version: pkg.version,
-      filename: pkg.filename,
-      integrity: pkg.integrity,
-      shasum: pkg.shasum,
-      tag: distTagFor(pkg.version),
-    };
+    const staged = toStagedPackage(pkg);
     verifyTarball(staged, await readStagedTarball(staged));
     packages.push(staged);
   }
 
-  const result = await stagePackages(packages, {
+  const result = await stageBinaryBatch(packages, {
     dryRun,
     runUrl,
-    lookup: lookupPublicVersion,
-    readTarball: readStagedTarball,
-    stage: stageTarball,
     onOutcome: writeSummary,
   });
 

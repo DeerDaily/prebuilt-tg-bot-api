@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { gzipSync } from "node:zlib";
-import { command } from "./command.ts";
+import { type CommandOptions, command } from "./command.ts";
 import {
   type BinaryManifest,
   type LauncherManifest,
@@ -19,6 +19,12 @@ export const repository = "DeerDaily/prebuilt-tg-bot-api";
 export const registry = "https://registry.npmjs.org";
 export const STAGE_SUMMARY_PATH = "dist/stage-summary.md";
 export const PACKAGES_DIR = "dist/packages";
+
+export type CommandRunner = (
+  program: string,
+  args: string[],
+  options?: CommandOptions,
+) => Promise<string>;
 
 export interface StagedPackage {
   name: string;
@@ -80,6 +86,22 @@ export function distTagFor(version: string): "latest" | "build" {
   return version.includes("-") ? "build" : "latest";
 }
 
+export function toStagedPackage(
+  pkg: Pick<
+    PackedPackage,
+    "name" | "version" | "filename" | "integrity" | "shasum"
+  >,
+): StagedPackage {
+  return {
+    name: pkg.name,
+    version: pkg.version,
+    filename: pkg.filename,
+    integrity: pkg.integrity,
+    shasum: pkg.shasum,
+    tag: distTagFor(pkg.version),
+  };
+}
+
 export function hashes(bytes: Uint8Array): {
   integrity: string;
   shasum: string;
@@ -99,11 +121,6 @@ export function verifyTarball(
     { integrity: pkg.integrity, shasum: pkg.shasum },
     `Tarball changed: ${pkg.name}@${pkg.version}`,
   );
-}
-
-export function validateStageId(value: string): string {
-  assert.match(value, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i);
-  return value;
 }
 
 export function stageReceipt(
@@ -126,7 +143,11 @@ export function stageReceipt(
     typeof receipt.stageId === "string",
     `${label}: expected "stageId" to be a string`,
   );
-  return validateStageId(receipt.stageId);
+  assert.match(
+    receipt.stageId,
+    /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i,
+  );
+  return receipt.stageId;
 }
 
 /**
@@ -143,7 +164,7 @@ export async function lookupPublicVersion(
     )}`,
   );
   if (response.status === 404) return { status: "absent" };
-  if (!response.ok) {
+  if (response.status !== 200) {
     throw new Error(
       `Registry lookup failed for ${pkg.name}@${pkg.version}: HTTP ${response.status}`,
     );
@@ -155,22 +176,14 @@ export async function lookupPublicVersion(
   };
   assert.equal(body.name, pkg.name);
   assert.equal(body.version, pkg.version);
-  assert.equal(typeof body.dist?.integrity, "string");
+  assert.ok(
+    typeof body.dist?.integrity === "string" && body.dist.integrity.length > 0,
+    `Registry metadata for ${pkg.name}@${pkg.version} is missing dist.integrity`,
+  );
   return {
     status: "live",
     data: body as PublicVersion,
   };
-}
-
-export function assertPublishedIntegrity(
-  pkg: Pick<StagedPackage, "name" | "version" | "integrity">,
-  existing: PublicVersion,
-): void {
-  assert.equal(
-    existing.dist.integrity,
-    pkg.integrity,
-    `${pkg.name}@${pkg.version} is already live on npm with different bytes; use a new version`,
-  );
 }
 
 export function isPendingStageConflict(error: unknown): boolean {
@@ -185,9 +198,8 @@ export function isPendingStageConflict(error: unknown): boolean {
       break;
     }
   }
-  const text = parts.join("\n");
   return /\b409\b|\bE409\b|already\s+(?:staged|reserved|exists)|pending\s+stage|staged\s+(?:package|version)\s+.*conflict|cannot\s+publish\s+over/i.test(
-    text,
+    parts.join("\n"),
   );
 }
 
@@ -199,12 +211,16 @@ export function formatPendingStageConflict(
   return `Pending stage conflict for ${pkg.name}@${pkg.version}${runNote}: this version is already reserved by an unapproved stage on npm. Review and approve or reject it in npmjs.com Staged Packages.`;
 }
 
+export function asError(cause: unknown): Error {
+  return cause instanceof Error ? cause : new Error(String(cause));
+}
+
 export async function checkPinnedBinariesLive(
   version: string,
   lookup: (
     pkg: Pick<StagedPackage, "name" | "version">,
   ) => Promise<LookupResult> = lookupPublicVersion,
-): Promise<{ allLive: boolean; missing: string[] }> {
+): Promise<string[]> {
   assert.match(version, binaryVersionPattern);
   const missing: string[] = [];
   for (const name of binaryPackageNames()) {
@@ -213,40 +229,133 @@ export async function checkPinnedBinariesLive(
       missing.push(`${name}@${version}`);
     }
   }
-  return { allLive: missing.length === 0, missing };
+  return missing;
 }
 
-export async function stagePackages(
-  packages: StagedPackage[],
+function tarballPath(
+  pkg: Pick<StagedPackage, "filename">,
+  packagesDir = PACKAGES_DIR,
+): string {
+  return join(packagesDir, pkg.filename);
+}
+
+export function readStagedTarball(
+  pkg: Pick<StagedPackage, "filename">,
+  packagesDir = PACKAGES_DIR,
+): Promise<Uint8Array> {
+  return readFile(tarballPath(pkg, packagesDir));
+}
+
+function stageTarball(
+  pkg: Pick<StagedPackage, "filename" | "tag">,
+  packagesDir = PACKAGES_DIR,
+  run: CommandRunner = command,
+): Promise<string> {
+  return run("npm", [
+    "stage",
+    "publish",
+    tarballPath(pkg, packagesDir),
+    "--registry",
+    registry,
+    "--access",
+    "public",
+    "--provenance",
+    "--ignore-scripts",
+    "--tag",
+    pkg.tag,
+    "--json",
+  ]);
+}
+
+/**
+ * Verify tarball bytes immediately before staging and classify pending-stage
+ * conflicts ONLY around the npm stage command itself (never on local verify,
+ * receipt, or summary failures).
+ */
+export async function executePackageStage(
+  pkg: StagedPackage,
+  io: {
+    runUrl?: string;
+    packagesDir?: string;
+    readTarball?: (pkg: StagedPackage) => Promise<Uint8Array>;
+    run?: CommandRunner;
+  },
+): Promise<{ outcome: StageOutcome; error?: Error }> {
+  const readTarball =
+    io.readTarball ?? ((item) => readStagedTarball(item, io.packagesDir));
+  try {
+    verifyTarball(pkg, await readTarball(pkg));
+    let output: string;
+    try {
+      output = await stageTarball(pkg, io.packagesDir, io.run);
+    } catch (cause) {
+      if (isPendingStageConflict(cause)) {
+        const message = formatPendingStageConflict(pkg, io.runUrl);
+        const error = new Error(message, { cause });
+        return {
+          outcome: { pkg, status: "pending-conflict", detail: message },
+          error,
+        };
+      }
+      throw cause;
+    }
+    const stageId = stageReceipt(output, pkg);
+    return { outcome: { pkg, status: "staged", stageId } };
+  } catch (cause) {
+    const base = asError(cause);
+    const error = new Error(
+      `Failed to stage ${pkg.name}@${pkg.version}: ${base.message}`,
+      { cause },
+    );
+    return {
+      outcome: { pkg, status: "error", detail: error.message },
+      error,
+    };
+  }
+}
+
+export async function stageBinaryBatch(
+  packages: readonly StagedPackage[],
   io: {
     dryRun: boolean;
     runUrl?: string;
-    onLiveMismatch?: "error" | "noop";
-    beforeStage?: () => Promise<string[] | undefined>;
-    lookup: (pkg: StagedPackage) => Promise<LookupResult>;
-    readTarball: (pkg: StagedPackage) => Promise<Uint8Array>;
-    stage: (pkg: StagedPackage) => Promise<string>;
+    packagesDir?: string;
+    lookup?: (pkg: StagedPackage) => Promise<LookupResult>;
+    readTarball?: (pkg: StagedPackage) => Promise<Uint8Array>;
+    run?: CommandRunner;
     onOutcome?: (outcomes: StageOutcome[]) => void | Promise<void>;
   },
-): Promise<{ outcomes: StageOutcome[]; error?: Error; blocked?: string[] }> {
-  const onLiveMismatch = io.onLiveMismatch ?? "error";
+): Promise<{ outcomes: StageOutcome[]; error?: Error }> {
+  const expectedNames = binaryPackageNames();
+  assert.equal(
+    packages.length,
+    expectedNames.length,
+    `Expected ${expectedNames.length} binary packages, got ${packages.length}`,
+  );
+  assert.deepEqual(
+    packages.map((pkg) => pkg.name).sort(),
+    [...expectedNames].sort(),
+    "Binary batch must contain exactly one package per supported target",
+  );
+
+  const lookup = io.lookup ?? lookupPublicVersion;
   const outcomes: StageOutcome[] = [];
-  let beforeStageChecked = false;
   const record = async (outcome: StageOutcome) => {
     outcomes.push(outcome);
     await io.onOutcome?.([...outcomes]);
   };
+
   for (const pkg of packages) {
-    let lookup: LookupResult;
+    let existing: LookupResult;
     try {
-      lookup = await io.lookup(pkg);
+      existing = await lookup(pkg);
     } catch (cause) {
-      const error = cause instanceof Error ? cause : new Error(String(cause));
+      const error = asError(cause);
       await record({ pkg, status: "error", detail: error.message });
       return { outcomes, error };
     }
-    if (lookup.status === "live") {
-      if (lookup.data.dist.integrity === pkg.integrity) {
+    if (existing.status === "live") {
+      if (existing.data.dist.integrity === pkg.integrity) {
         await record({
           pkg,
           status: "live",
@@ -254,35 +363,11 @@ export async function stagePackages(
         });
         continue;
       }
-      if (onLiveMismatch === "noop") {
-        await record({
-          pkg,
-          status: "live",
-          detail: "already live on npm (version unchanged; no-op)",
-        });
-        continue;
-      }
-      try {
-        assertPublishedIntegrity(pkg, lookup.data);
-      } catch (cause) {
-        const error = cause instanceof Error ? cause : new Error(String(cause));
-        await record({ pkg, status: "error", detail: error.message });
-        return { outcomes, error };
-      }
-    }
-    if (io.beforeStage && !beforeStageChecked) {
-      beforeStageChecked = true;
-      let blocked: string[] | undefined;
-      try {
-        blocked = await io.beforeStage();
-      } catch (cause) {
-        const error = cause instanceof Error ? cause : new Error(String(cause));
-        await record({ pkg, status: "error", detail: error.message });
-        return { outcomes, error };
-      }
-      if (blocked && blocked.length > 0) {
-        return { outcomes, blocked };
-      }
+      const error = new Error(
+        `${pkg.name}@${pkg.version} is already live on npm with different bytes; use a new version`,
+      );
+      await record({ pkg, status: "error", detail: error.message });
+      return { outcomes, error };
     }
     if (io.dryRun) {
       await record({
@@ -292,25 +377,9 @@ export async function stagePackages(
       });
       continue;
     }
-    try {
-      verifyTarball(pkg, await io.readTarball(pkg));
-      const stageId = stageReceipt(await io.stage(pkg), pkg);
-      await record({ pkg, status: "staged", stageId });
-    } catch (cause) {
-      if (isPendingStageConflict(cause)) {
-        const message = formatPendingStageConflict(pkg, io.runUrl);
-        const error = new Error(message, { cause });
-        await record({ pkg, status: "pending-conflict", detail: message });
-        return { outcomes, error };
-      }
-      const message = cause instanceof Error ? cause.message : String(cause);
-      const error = new Error(
-        `Failed to stage ${pkg.name}@${pkg.version}: ${message}`,
-        { cause },
-      );
-      await record({ pkg, status: "error", detail: error.message });
-      return { outcomes, error };
-    }
+    const staged = await executePackageStage(pkg, io);
+    await record(staged.outcome);
+    if (staged.error) return { outcomes, error: staged.error };
   }
   return { outcomes };
 }
@@ -346,10 +415,8 @@ export function formatStageSummary(options: {
       "",
     );
   }
-  if (options.notes && options.notes.length > 0) {
-    for (const note of options.notes) {
-      lines.push(note, "");
-    }
+  for (const note of options.notes ?? []) {
+    lines.push(note, "");
   }
   if (options.outcomes.some((outcome) => outcome.status === "staged")) {
     lines.push(
@@ -368,54 +435,21 @@ export async function writeStageSummary(
   await writeFile(path, formatStageSummary(options), "utf8");
 }
 
-export function createSummaryWriter(
-  options: { title: string; commit: string; dryRun: boolean },
-  path = STAGE_SUMMARY_PATH,
-): (outcomes: StageOutcome[], notes?: string[]) => Promise<void> {
-  return (outcomes, notes = []) =>
-    writeStageSummary({ ...options, outcomes, notes }, path);
-}
-
-export function tarballPath(
-  pkg: Pick<StagedPackage, "filename">,
-  packagesDir = PACKAGES_DIR,
-): string {
-  return join(packagesDir, pkg.filename);
-}
-
-export function readStagedTarball(
-  pkg: Pick<StagedPackage, "filename">,
-  packagesDir = PACKAGES_DIR,
-): Promise<Uint8Array> {
-  return readFile(tarballPath(pkg, packagesDir));
-}
-
-export function stagePublishArgs(
-  pkg: Pick<StagedPackage, "filename" | "tag">,
-  packagesDir = PACKAGES_DIR,
-): string[] {
-  return [
-    "stage",
-    "publish",
-    tarballPath(pkg, packagesDir),
-    "--registry",
-    registry,
-    "--access",
-    "public",
-    "--provenance",
-    "--ignore-scripts",
-    "--tag",
-    pkg.tag,
-    "--json",
-  ];
-}
-
 export async function packPackage(
   directory: string,
   destination: string,
   manifest: BinaryManifest | LauncherManifest,
+  run: CommandRunner = command,
 ): Promise<PackedPackage> {
-  const output = await command(
+  const resolvedDir = resolve(directory);
+  const rawManifest = JSON.parse(
+    await readFile(join(resolvedDir, "package.json"), "utf8"),
+  ) as Record<string, unknown>;
+  assert.ok(
+    !("scripts" in rawManifest),
+    `Package ${manifest.name} must not declare scripts; keep published packages script-free`,
+  );
+  const output = await run(
     "npm",
     [
       "pack",
@@ -424,7 +458,7 @@ export async function packPackage(
       "--pack-destination",
       resolve(destination),
     ],
-    { cwd: resolve(directory) },
+    { cwd: resolvedDir },
   );
   const info = parseNpmPackOutput(output, manifest.name);
   return {
@@ -435,13 +469,6 @@ export async function packPackage(
     shasum: info.shasum,
     manifest,
   };
-}
-
-export function stageTarball(
-  pkg: Pick<StagedPackage, "filename" | "tag">,
-  packagesDir = PACKAGES_DIR,
-): Promise<string> {
-  return command("npm", stagePublishArgs(pkg, packagesDir));
 }
 
 export function planDraftRelease(
@@ -538,20 +565,10 @@ export function createDeterministicTarGz(
     }
   }
   chunks.push(new Uint8Array(1024));
-  const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
-  const tar = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    tar.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  const gz = new Uint8Array(gzipSync(tar));
+  const gz = new Uint8Array(gzipSync(Buffer.concat(chunks)));
   // Normalize gzip header mtime (bytes 4..7) and OS byte (byte 9 = Unix) for
   // cross-run and cross-OS determinism.
-  gz[4] = 0;
-  gz[5] = 0;
-  gz[6] = 0;
-  gz[7] = 0;
+  gz.fill(0, 4, 8);
   gz[9] = 3;
   return gz;
 }

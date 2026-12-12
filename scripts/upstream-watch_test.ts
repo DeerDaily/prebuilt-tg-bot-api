@@ -198,10 +198,12 @@ function collectRuntimeModuleSpecifiers(
   return specifiers;
 }
 
-test("upstream-watch.ts transitively imports only Node built-ins and relative modules", async () => {
-  const entry = resolve("scripts/upstream-watch.ts");
+test("pre-install CI scripts transitively import only Node built-ins and relative modules", async () => {
   const visited = new Set<string>();
-  const queue = [entry];
+  const queue = [
+    resolve("scripts/upstream-watch.ts"),
+    resolve("scripts/stage-binaries.ts"),
+  ];
 
   while (queue.length > 0) {
     const file = queue.shift();
@@ -212,7 +214,7 @@ test("upstream-watch.ts transitively imports only Node built-ins and relative mo
       if (specifier.startsWith("node:")) continue;
       assert.ok(
         specifier.startsWith("./") || specifier.startsWith("../"),
-        `${file} imports non-builtin specifier ${JSON.stringify(specifier)}; upstream-watch runs before npm ci`,
+        `${file} imports non-builtin specifier ${JSON.stringify(specifier)}; pre-install CI scripts run before npm ci`,
       );
       queue.push(resolve(dirname(file), specifier));
     }

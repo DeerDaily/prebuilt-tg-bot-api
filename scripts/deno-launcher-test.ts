@@ -21,7 +21,7 @@ import {
 } from "./manifests.ts";
 import { configureDenoTestRegistry, testRegistry } from "./registry.ts";
 import { packPackage } from "./release.ts";
-import { LAUNCHER_PACKAGE, TARGETS, targetById, targetFor } from "./targets.ts";
+import { LAUNCHER_PACKAGE, TARGETS, targetFor } from "./targets.ts";
 import {
   childStatus,
   denoEnv,
@@ -402,7 +402,7 @@ try {
   const tarballs = join(root, "tarballs");
   await mkdir(tarballs);
   const packages: PackedPackage[] = [];
-  const hostTarget = targetById(targetFor(process.platform, process.arch));
+  const hostTarget = targetFor(process.platform, process.arch);
 
   for (const target of TARGETS) {
     const stage = join(root, `pkg-${target.id}`);

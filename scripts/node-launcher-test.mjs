@@ -8,6 +8,7 @@ import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import {
   childStatus,
   killProcessGroupQuietly,
@@ -123,8 +124,30 @@ test("Node CLI delivers terminal Ctrl+C to the server once", {
   }
 });
 
-test("Node public entrypoint exports only startBotApiServer", async () => {
+test("Node public entrypoint exports only startBotApiServer and ships a self-contained mod.d.ts", async () => {
   assert.deepEqual(Object.keys(mod), ["startBotApiServer"]);
+  const dts = await readFile(
+    fileURLToPath(new URL("../dist/npm-launcher/mod.d.ts", import.meta.url)),
+    "utf8",
+  );
+  const pre = ts.preProcessFile(dts, true, true);
+  assert.deepEqual(
+    {
+      importedFiles: pre.importedFiles,
+      referencedFiles: pre.referencedFiles,
+      typeReferenceDirectives: pre.typeReferenceDirectives,
+      libReferenceDirectives: pre.libReferenceDirectives,
+      ambientExternalModules: pre.ambientExternalModules ?? [],
+    },
+    {
+      importedFiles: [],
+      referencedFiles: [],
+      typeReferenceDirectives: [],
+      libReferenceDirectives: [],
+      ambientExternalModules: [],
+    },
+    "dist/npm-launcher/mod.d.ts must be self-contained; declare public types in packages/launcher/mod.ts",
+  );
   assert.throws(
     () => startBotApiServer({ apiId: 1, apiHash: "test", port: 0 }),
     RangeError,

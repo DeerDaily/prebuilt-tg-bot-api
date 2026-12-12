@@ -1,48 +1,14 @@
 import { type IncomingMessage, request } from "node:http";
 import { isIP } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
+import type { BotApiOptions, BotApiServer } from "../mod.ts";
 import {
   DEFAULT_STOP_TIMEOUT_MS,
   normalizeTimeout,
   type RunningProcess,
-  spawnServer,
 } from "./process.ts";
 
 const DEFAULT_READY_TIMEOUT_MS = 30_000;
-
-type ServerState = "starting" | "ready" | "stopping" | "exited";
-
-/** Programmatic options. The CLI itself never parses or builds server flags. */
-export interface BotApiOptions {
-  apiId: number | string;
-  apiHash: string;
-  port?: number;
-  local?: boolean;
-  dir?: string;
-  tempDir?: string;
-  /** Interface on which the server listens; defaults to 127.0.0.1. */
-  host?: string;
-  /**
-   * Additional upstream arguments, passed unchanged after the named options.
-   * Host and port flags (`--http-port`, `-p`, `--http-ip-address`) are
-   * rejected; use `port` and `host` instead so readiness probing targets the
-   * same listener.
-   */
-  args?: readonly string[];
-  /** Maximum HTTP readiness wait, in milliseconds. Default: 30,000. */
-  readyTimeoutMs?: number;
-  /** Grace period before forced termination, in milliseconds. Default: 5,000. */
-  stopTimeoutMs?: number;
-}
-
-/** Handle to one server process. */
-export interface BotApiServer {
-  /** Undefined only when the operating system could not start the process. */
-  readonly pid: number | undefined;
-  /** Resolves once the Bot API server responds to its HTTP readiness probe. */
-  ready(): Promise<void>;
-  /** Terminates the child, escalating to SIGKILL after the grace period. */
-  stop(): Promise<void>;
-}
 
 function validateExtraArgs(args: readonly string[] | undefined): void {
   if (!args) return;
@@ -66,22 +32,27 @@ function validateExtraArgs(args: readonly string[] | undefined): void {
   }
 }
 
-function argumentsFor(options: BotApiOptions): string[] {
-  validateExtraArgs(options.args);
+function argumentsFor(
+  options: BotApiOptions,
+  host: string,
+  port: number,
+): string[] {
+  const extra = options.args ? [...options.args] : [];
+  validateExtraArgs(extra);
   const args = [
     "--api-id",
     String(options.apiId),
     "--api-hash",
     options.apiHash,
     "--http-port",
-    String(options.port ?? 8081),
+    String(port),
     "--http-ip-address",
-    options.host ?? "127.0.0.1",
+    host,
   ];
   if (options.local) args.push("--local");
   if (options.dir !== undefined) args.push("--dir", options.dir);
   if (options.tempDir !== undefined) args.push("--temp-dir", options.tempDir);
-  return [...args, ...(options.args ?? [])];
+  return [...args, ...extra];
 }
 
 function formatUrlHost(host: string): string {
@@ -185,19 +156,11 @@ function probe(
   });
 }
 
-function readinessHost(host = "127.0.0.1"): string {
+function readinessHost(host: string): string {
   if (isIP(host) === 4 && host === "0.0.0.0") return "127.0.0.1";
   const baseHost = host.split("%", 1)[0] ?? host;
   if (isIP(host) === 6 && /^[0:.]+$/.test(baseHost)) return "::1";
   return host;
-}
-
-/**
- * Start the native server with inherited stdio and environment. The process's
- * own signal handling is left alone: call `stop()` from your shutdown path.
- */
-export function startBotApiServer(options: BotApiOptions): BotApiServer {
-  return createServer(options, spawnServer);
 }
 
 /**
@@ -206,7 +169,7 @@ export function startBotApiServer(options: BotApiOptions): BotApiServer {
  */
 export function createServer(
   options: BotApiOptions,
-  launch: (args: readonly string[]) => RunningProcess,
+  launch: (args: readonly string[], stopTimeoutMs: number) => RunningProcess,
   connect: (
     host: string,
     port: number,
@@ -218,6 +181,8 @@ export function createServer(
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new RangeError("port must be between 1 and 65535");
   }
+  const host = options.host ?? "127.0.0.1";
+  const probeHost = readinessHost(host);
   const readyTimeoutMs = normalizeTimeout(
     options.readyTimeoutMs,
     DEFAULT_READY_TIMEOUT_MS,
@@ -226,95 +191,59 @@ export function createServer(
     options.stopTimeoutMs,
     DEFAULT_STOP_TIMEOUT_MS,
   );
-  const running = launch(argumentsFor(options));
+  const running = launch(argumentsFor(options, host, port), stopTimeoutMs);
   const controller = new AbortController();
-  let state: ServerState = "starting";
-  let readinessFailure: Error | undefined;
+  const { signal } = controller;
+  const abortOnce = (reason: Error) => {
+    if (!signal.aborted) controller.abort(reason);
+  };
   void running.exited.then(
-    (code) => {
-      if (state === "starting") {
-        readinessFailure = new Error(
-          `Telegram Bot API exited with code ${code}`,
-        );
-      }
-      state = "exited";
-      controller.abort();
-    },
-    (error) => {
-      if (state === "starting") {
-        readinessFailure =
-          error instanceof Error ? error : new Error(String(error));
-      }
-      state = "exited";
-      controller.abort();
-    },
+    (code) => abortOnce(new Error(`Telegram Bot API exited with code ${code}`)),
+    (error) =>
+      abortOnce(error instanceof Error ? error : new Error(String(error))),
   );
   let readiness: Promise<void> | undefined;
   return {
     get pid() {
-      return running.child.pid;
+      return running.pid;
     },
     ready() {
       readiness ??= (async () => {
         const deadline = performance.now() + readyTimeoutMs;
-        const host = readinessHost(options.host);
         while (performance.now() < deadline) {
-          if (readinessFailure) throw readinessFailure;
+          signal.throwIfAborted();
           const remaining = Math.max(0, deadline - performance.now());
           if (
-            await connect(
-              host,
-              port,
-              controller.signal,
-              Math.min(250, remaining),
-            )
+            await connect(probeHost, port, signal, Math.min(250, remaining))
           ) {
-            if (readinessFailure) throw readinessFailure;
-            if (performance.now() < deadline) {
-              state = "ready";
-              return;
-            }
+            signal.throwIfAborted();
+            if (performance.now() < deadline) return;
             break;
           }
-          if (readinessFailure) throw readinessFailure;
-          const delay = Math.min(25, deadline - performance.now());
-          if (delay > 0) {
-            await new Promise<void>((resolve) => {
-              const timer = setTimeout(() => {
-                controller.signal.removeEventListener("abort", onAbort);
-                resolve();
-              }, delay);
-              const onAbort = () => {
-                clearTimeout(timer);
-                resolve();
-              };
-              controller.signal.addEventListener("abort", onAbort, {
-                once: true,
-              });
-            });
+          signal.throwIfAborted();
+          const waitMs = Math.min(25, deadline - performance.now());
+          if (waitMs > 0) {
+            try {
+              await delay(waitMs, undefined, { signal });
+            } catch (error) {
+              signal.throwIfAborted();
+              throw error;
+            }
+            signal.throwIfAborted();
           }
         }
-        if (readinessFailure) throw readinessFailure;
+        signal.throwIfAborted();
         throw new Error(
           `Telegram Bot API did not respond on http://${formatUrlHost(
-            host,
+            probeHost,
           )}:${port}/ within ${readyTimeoutMs}ms`,
         );
       })();
       return readiness;
     },
     stop() {
-      if (state === "starting") {
-        state = "stopping";
-        readinessFailure = new Error(
-          "Telegram Bot API stopped before readiness",
-        );
-        controller.abort();
-      } else if (state === "ready") {
-        state = "stopping";
-        controller.abort();
-      }
-      return running.stop(stopTimeoutMs);
+      abortOnce(new Error("Telegram Bot API stopped before readiness"));
+      return running.stop();
     },
   };
 }

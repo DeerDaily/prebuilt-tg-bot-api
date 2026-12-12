@@ -15,7 +15,8 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { buildLauncher, rewriteDeclarationSpecifiers } from "./build-npm.ts";
+import ts from "typescript";
+import { buildLauncher } from "./build-npm.ts";
 import { expectedOptionalDependencies } from "./check-versions.ts";
 import { command, runCommand } from "./command.ts";
 import {
@@ -29,8 +30,7 @@ import { packPackage } from "./release.ts";
 import {
   LAUNCHER_PACKAGE,
   TARGETS,
-  type Target,
-  targetById,
+  type TargetInfo,
   targetFor,
 } from "./targets.ts";
 
@@ -88,7 +88,7 @@ try {
       packageSpec: `${LAUNCHER_PACKAGE}@${launcherManifest.version}`,
       cacheDir: join(temporary, "npm-cache"),
     });
-    let hostTarget: Target | undefined;
+    let hostTarget: TargetInfo | undefined;
     try {
       hostTarget = targetFor(process.platform, process.arch);
     } catch {
@@ -96,7 +96,7 @@ try {
     }
     const expected = new Set([
       LAUNCHER_PACKAGE,
-      ...(hostTarget ? [targetById(hostTarget).packageName] : []),
+      ...(hostTarget ? [hostTarget.packageName] : []),
     ]);
     assert.deepEqual(
       downloaded,
@@ -141,34 +141,42 @@ try {
       ["--input-type=module", "-e", exportsCheckScript],
       { cwd: consumer },
     );
-    // Verify published declarations have no relative .ts specifiers (TS 5.8
-    // NodeNext silently resolves them, while older TypeScript/bundlers fail).
+    // Verify the published package ships only one self-contained mod.d.ts
+    // with no imports or references (declare public types directly in mod.ts).
     const packageRoot = join(consumer, "node_modules", LAUNCHER_PACKAGE);
-    let declarationCount = 0;
+    const declarations: string[] = [];
     for (const entry of await readdir(packageRoot, {
       recursive: true,
       withFileTypes: true,
     })) {
       if (!entry.isFile() || !entry.name.endsWith(".d.ts")) continue;
-      if (
-        relative(packageRoot, entry.parentPath)
-          .split(sep)
-          .includes("node_modules")
-      ) {
-        continue;
-      }
-      declarationCount++;
-      const filePath = join(entry.parentPath, entry.name);
-      const source = await readFile(filePath, "utf8");
-      assert.equal(
-        await rewriteDeclarationSpecifiers(source),
-        source,
-        `Published declaration ${filePath} must not contain relative .ts import/export specifiers`,
-      );
+      const rel = relative(packageRoot, join(entry.parentPath, entry.name));
+      if (rel.split(sep).includes("node_modules")) continue;
+      declarations.push(rel.split(sep).join("/"));
     }
-    assert.ok(
-      declarationCount > 0,
-      "Expected published package to contain at least one .d.ts file",
+    assert.deepEqual(
+      declarations,
+      ["mod.d.ts"],
+      `Expected published package to ship only mod.d.ts, got: ${declarations.join(", ")}`,
+    );
+    const dtsSource = await readFile(join(packageRoot, "mod.d.ts"), "utf8");
+    const pre = ts.preProcessFile(dtsSource, true, true);
+    assert.deepEqual(
+      {
+        importedFiles: pre.importedFiles,
+        referencedFiles: pre.referencedFiles,
+        typeReferenceDirectives: pre.typeReferenceDirectives,
+        libReferenceDirectives: pre.libReferenceDirectives,
+        ambientExternalModules: pre.ambientExternalModules ?? [],
+      },
+      {
+        importedFiles: [],
+        referencedFiles: [],
+        typeReferenceDirectives: [],
+        libReferenceDirectives: [],
+        ambientExternalModules: [],
+      },
+      "Published mod.d.ts must be self-contained; declare public types and functions directly in packages/launcher/mod.ts",
     );
     // Verify published declarations are self-contained without @types/node,
     // reject unexported/@internal symbols, and compile with skipLibCheck: false.
@@ -182,12 +190,23 @@ try {
         'import { argumentsFor } from "@deerdaily/bot-api";',
         "// @ts-expect-error internal helper must not be exported",
         'import { readinessHost } from "@deerdaily/bot-api";',
+        "// @ts-expect-error unexported subpath must not be importable",
+        'import type {} from "@deerdaily/bot-api/mod.js";',
         "// @ts-expect-error internal subpath must not be importable",
         'import type {} from "@deerdaily/bot-api/src/api.js";',
         'const options: BotApiOptions = { apiId: 1, apiHash: "test" };',
+        "// @ts-expect-error port must be a number",
+        'const badOptions: BotApiOptions = { apiId: 1, apiHash: "test", port: "8081" };',
         "const start: (options: BotApiOptions) => BotApiServer = startBotApiServer;",
+        "const use = async (server: BotApiServer): Promise<number | undefined> => {",
+        "  await server.ready();",
+        "  await server.stop();",
+        "  return server.pid;",
+        "};",
         "void options;",
+        "void badOptions;",
         "void start;",
+        "void use;",
         "void createServer;",
         "void argumentsFor;",
         "void readinessHost;",
@@ -232,7 +251,7 @@ try {
     );
     assert.equal(shimOutput.trim(), "shim-ok");
     if (hostTarget) {
-      const targetInfo = targetById(hostTarget);
+      const targetInfo = hostTarget;
       // Verify missing binary rejection when TELEGRAM_BOT_API_BINARY is unset.
       const missingResult = await runCommand(
         "npm",
@@ -299,7 +318,7 @@ try {
     }
     console.log(
       `Validated npm package install, exports, binary resolution, bin shim, and optional dependency filtering for ${
-        hostTarget ??
+        hostTarget?.id ??
         `${process.platform}-${process.arch} (unsupported native target)`
       }`,
     );

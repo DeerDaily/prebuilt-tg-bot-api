@@ -13,7 +13,7 @@ const server = createServer(
     port: Number(port),
     args: ["--report-term", ...(mode === "stop-exit" ? ["--slow-term"] : [])],
   },
-  (flags) => spawnServer([fixture, ...flags]),
+  (flags, stopTimeoutMs) => spawnServer([fixture, ...flags], { stopTimeoutMs }),
 );
 await server.ready();
 console.log(JSON.stringify({ pid: server.pid }));

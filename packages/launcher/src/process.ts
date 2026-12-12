@@ -3,31 +3,6 @@ import { constants } from "node:os";
 import process from "node:process";
 import { resolveBinary } from "./binary.ts";
 
-type Signal =
-  | "SIGINT"
-  | "SIGTERM"
-  | "SIGQUIT"
-  | "SIGHUP"
-  | "SIGUSR1"
-  | "SIGUSR2"
-  | "SIGBREAK"
-  | "SIGKILL";
-
-export interface SpawnOptions {
-  /**
-   * Relay the launcher's signals to the server. Only the CLI owns its process's
-   * signals; an application embedding the API keeps its own signal behavior.
-   */
-  forwardSignals?: boolean;
-}
-
-export interface RunningProcess {
-  child: { pid: number | undefined };
-  exited: Promise<number>;
-  stop(timeoutMs?: number): Promise<void>;
-}
-
-const windows = process.platform === "win32";
 // Every signal upstream handles on POSIX: quit (INT/TERM/QUIT), log reopening
 // (USR1/USR2), and HUP, which it deliberately ignores.
 const relayed = [
@@ -40,24 +15,42 @@ const relayed = [
 ] as const;
 // Windows console events reach every process attached to the console.
 const consoleEvents = ["SIGINT", "SIGBREAK"] as const;
-export const DEFAULT_STOP_TIMEOUT_MS = 5_000;
-const consoleGraceMs = DEFAULT_STOP_TIMEOUT_MS;
 
-/** Node timers overflow to 1ms above this range. Validate before signalling. */
-export function validateTimeout(value: number): void {
-  if (!Number.isFinite(value) || value < 0 || value > 2_147_483_647) {
-    throw new RangeError(
-      "timeouts must be finite numbers between 0 and 2147483647ms",
-    );
-  }
+type Signal =
+  | (typeof relayed)[number]
+  | (typeof consoleEvents)[number]
+  | "SIGKILL";
+
+export interface SpawnOptions {
+  /**
+   * Relay the launcher's signals to the server. Only the CLI owns its process's
+   * signals; an application embedding the API keeps its own signal behavior.
+   */
+  forwardSignals?: boolean;
+  /** Grace period before forced termination, in milliseconds. */
+  stopTimeoutMs?: number;
 }
 
+export interface RunningProcess {
+  readonly pid: number | undefined;
+  readonly exited: Promise<number>;
+  stop(): Promise<void>;
+}
+
+const windows = process.platform === "win32";
+export const DEFAULT_STOP_TIMEOUT_MS = 5_000;
+
+/** Node timers overflow to 1ms above this range. Validate before signalling. */
 export function normalizeTimeout(
   value: number | undefined,
   fallback: number,
 ): number {
   const resolved = value ?? fallback;
-  validateTimeout(resolved);
+  if (!Number.isFinite(resolved) || resolved < 0 || resolved > 2_147_483_647) {
+    throw new RangeError(
+      "timeouts must be finite numbers between 0 and 2147483647ms",
+    );
+  }
   return resolved;
 }
 
@@ -67,6 +60,10 @@ export function spawnServer(
   options: SpawnOptions = {},
 ): RunningProcess {
   const forward = options.forwardSignals ?? false;
+  const stopTimeoutMs = normalizeTimeout(
+    options.stopTimeoutMs,
+    DEFAULT_STOP_TIMEOUT_MS,
+  );
   // A terminal sends Ctrl+C to its whole foreground process group, and upstream
   // treats a second quit signal as "exit immediately". Run the server in its own
   // session so the relay below delivers each signal exactly once.
@@ -140,10 +137,10 @@ export function spawnServer(
       listeners.push([
         signal,
         () => {
-          if (state === "running") state = "stopping"; // The console has already delivered the quit event.
+          if (state === "running") state = "stopping";
           forceTimer ??= setTimeout(
             () => signalChild("SIGKILL"),
-            consoleGraceMs,
+            stopTimeoutMs,
           );
         },
       ]);
@@ -177,28 +174,16 @@ export function spawnServer(
     });
   void exited.catch(() => {});
   return {
-    child: { pid },
+    pid,
     exited,
-    stop(timeoutMs?: number) {
-      let resolvedTimeoutMs: number;
-      try {
-        resolvedTimeoutMs = normalizeTimeout(
-          timeoutMs,
-          DEFAULT_STOP_TIMEOUT_MS,
-        );
-      } catch (error) {
-        return Promise.reject(error);
-      }
+    stop() {
       shutdown ??= (async () => {
         if (state === "exited") {
           await exited;
           return;
         }
         if (state === "running") signalChild("SIGTERM");
-        const timer = setTimeout(
-          () => signalChild("SIGKILL"),
-          resolvedTimeoutMs,
-        );
+        const timer = setTimeout(() => signalChild("SIGKILL"), stopTimeoutMs);
         try {
           await exited;
         } finally {

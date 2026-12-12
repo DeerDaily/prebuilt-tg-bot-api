@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -9,34 +9,39 @@ import {
   binaryPackageNames,
   checkPinnedBinariesLive,
   createDeterministicTarGz,
-  createSummaryWriter,
   distTagFor,
-  formatStageSummary,
   type GitHubRelease,
   hashes,
   isPendingStageConflict,
   lookupPublicVersion,
+  packPackage,
   planDraftRelease,
   type StagedPackage,
-  type StageOutcome,
-  stagePackages,
-  stagePublishArgs,
+  stageBinaryBatch,
   stageReceipt,
+  toStagedPackage,
   verifyTarball,
   writeStageSummary,
 } from "./release.ts";
 
-const bytes = new TextEncoder().encode("test package payload");
 const stageId = "01234567-89ab-4cde-8012-3456789abcde";
 
-function binaryPackages(version = "10.3.0"): StagedPackage[] {
-  return binaryPackageNames().map((name) => ({
-    name,
-    version,
-    filename: `${name.slice(1).replace("/", "-")}.tgz`,
-    ...hashes(bytes),
-    tag: distTagFor(version),
-  }));
+function binaryPackages(version = "10.3.0"): {
+  packages: StagedPackage[];
+  payloads: Map<string, Uint8Array>;
+} {
+  const payloads = new Map<string, Uint8Array>();
+  const packages = binaryPackageNames().map((name) => {
+    const data = new TextEncoder().encode(`payload:${name}@${version}`);
+    payloads.set(name, data);
+    return toStagedPackage({
+      name,
+      version,
+      filename: `${name.slice(1).replace("/", "-")}-${version}.tgz`,
+      ...hashes(data),
+    });
+  });
+  return { packages, payloads };
 }
 
 function at<T>(items: readonly T[], index: number): T {
@@ -45,16 +50,21 @@ function at<T>(items: readonly T[], index: number): T {
   return value;
 }
 
+function getPayload(
+  payloads: Map<string, Uint8Array>,
+  name: string,
+): Uint8Array {
+  const value = payloads.get(name);
+  assert.ok(value !== undefined, `Missing payload for ${name}`);
+  return value;
+}
+
 const receipt = (pkg: StagedPackage, id = stageId) =>
   JSON.stringify({ [pkg.name]: { ...pkg, stageId: id } });
 
 const liveResponse = (pkg: StagedPackage, integrity = pkg.integrity) => ({
   status: "live" as const,
-  data: {
-    name: pkg.name,
-    version: pkg.version,
-    dist: { integrity },
-  },
+  data: { name: pkg.name, version: pkg.version, dist: { integrity } },
 });
 
 test("distTagFor selects latest for stable and build for -build.N", () => {
@@ -64,22 +74,47 @@ test("distTagFor selects latest for stable and build for -build.N", () => {
   assert.throws(() => distTagFor("latest"));
 });
 
-test("tarball verification and npm receipts reject changed bytes", () => {
-  const pkg = at(binaryPackages(), 0);
+test("tarball verification and npm receipts reject any single-field tampering", () => {
+  const { packages, payloads } = binaryPackages();
+  const pkg = at(packages, 0);
+  const bytes = getPayload(payloads, pkg.name);
+
   verifyTarball(pkg, bytes);
   assert.throws(() => verifyTarball(pkg, new TextEncoder().encode("changed")));
+  assert.throws(() =>
+    verifyTarball({ ...pkg, integrity: "sha512-wrong" }, bytes),
+  );
   assert.throws(() => verifyTarball({ ...pkg, shasum: "0".repeat(40) }, bytes));
+
   assert.equal(stageReceipt(receipt(pkg), pkg), stageId);
   assert.equal(stageReceipt(JSON.stringify({ ...pkg, stageId }), pkg), stageId);
-  assert.throws(() =>
-    stageReceipt(receipt({ ...pkg, ...hashes(new Uint8Array([1])) }), pkg),
-  );
+
+  // Mutate each receipt field independently so removing any single check fails.
+  const base = {
+    name: pkg.name,
+    version: pkg.version,
+    integrity: pkg.integrity,
+    shasum: pkg.shasum,
+    stageId,
+  };
+  for (const mutated of [
+    { ...base, name: "@deerdaily/wrong" },
+    { ...base, version: "99.0.0" },
+    { ...base, integrity: "sha512-tampered" },
+    { ...base, shasum: "0".repeat(40) },
+    { ...base, stageId: "not-a-uuid" },
+    { ...base, stageId: undefined },
+  ]) {
+    assert.throws(() =>
+      stageReceipt(JSON.stringify({ [pkg.name]: mutated }), pkg),
+    );
+  }
   assert.throws(() => stageReceipt("not-json", pkg), /Invalid JSON/);
   assert.throws(() => stageReceipt("null", pkg), /expected a JSON object/);
 });
 
 test("lookupPublicVersion distinguishes confirmed 404, live 200, and registry errors", async () => {
-  const pkg = binaryPackages("10.3.0").find(
+  const pkg = binaryPackages("10.3.0").packages.find(
     ({ name }) => name === "@deerdaily/bot-api-linux-x64",
   );
   assert.ok(pkg);
@@ -115,237 +150,307 @@ test("lookupPublicVersion distinguishes confirmed 404, live 200, and registry er
       ),
     /HTTP 503/,
   );
+  // Reject non-200 2xx responses and malformed 200 registry metadata.
+  for (const [status, body] of [
+    [
+      206,
+      {
+        name: pkg.name,
+        version: pkg.version,
+        dist: { integrity: pkg.integrity },
+      },
+    ],
+    [200, { name: pkg.name, version: pkg.version, dist: { integrity: "" } }],
+    [
+      200,
+      {
+        name: "@deerdaily/other",
+        version: pkg.version,
+        dist: { integrity: pkg.integrity },
+      },
+    ],
+    [
+      200,
+      { name: pkg.name, version: "9.9.9", dist: { integrity: pkg.integrity } },
+    ],
+  ] as const) {
+    await assert.rejects(() =>
+      lookupPublicVersion(pkg, () =>
+        Promise.resolve(new Response(JSON.stringify(body), { status })),
+      ),
+    );
+  }
 });
 
-test("stagePackages preserves earlier stage IDs and SHA-512 integrities when a later package has a pending conflict", async () => {
-  const packages = binaryPackages();
-  const snapshots: StageOutcome[][] = [];
+test("stageBinaryBatch persists earlier receipts on pending conflict and passes exact npm stage args", async () => {
+  const { packages, payloads } = binaryPackages("10.3.0-build.1");
+  const root = await mkdtemp(join(tmpdir(), "bot-api-stage-batch-"));
+  const summaryPath = join(root, "nested", "stage-summary.md");
+  const commit = "a".repeat(40);
   const ids = [
     "01234567-89ab-4cde-8012-3456789abcd1",
     "01234567-89ab-4cde-8012-3456789abcd2",
   ] as const;
+  const commands: Array<{ program: string; args: string[] }> = [];
   let index = 0;
-  const result = await stagePackages(packages, {
-    dryRun: false,
-    runUrl: "https://github.com/DeerDaily/prebuilt-tg-bot-api/actions/runs/42",
-    lookup: () => Promise.resolve({ status: "absent" }),
-    readTarball: () => Promise.resolve(bytes),
-    stage: (pkg) => {
-      if (index === 2) {
-        return Promise.reject(
-          new Error(
-            "npm stage failed (1): npm error code E409 version already staged",
-          ),
-        );
-      }
-      return Promise.resolve(receipt(pkg, at(ids, index++)));
-    },
-    onOutcome: (outcomes) => {
-      snapshots.push(outcomes);
-    },
-  });
-  assert.ok(result.error);
-  assert.match(result.error.message, /Pending stage conflict/);
-  assert.match(result.error.message, new RegExp(at(packages, 2).name));
-  assert.match(result.error.message, /runs\/42/);
-  assert.deepEqual(
-    result.outcomes.map((outcome) => outcome.status),
-    ["staged", "staged", "pending-conflict"],
-  );
-  assert.equal(at(result.outcomes, 0).stageId, ids[0]);
-  assert.equal(at(result.outcomes, 1).stageId, ids[1]);
-  assert.equal(snapshots.length, 3);
 
-  const summary = formatStageSummary({
-    title: "Binary packages stage summary",
-    commit: "a".repeat(40),
-    dryRun: false,
-    outcomes: result.outcomes,
-  });
-  assert.match(summary, new RegExp(ids[0]));
-  assert.match(summary, new RegExp(ids[1]));
-  assert.match(
-    summary,
-    new RegExp(at(packages, 0).integrity.replace(/[+/=]/g, "\\$&")),
-  );
-  assert.match(summary, /Staged Packages/);
+  try {
+    const result = await stageBinaryBatch(packages, {
+      dryRun: false,
+      packagesDir: "custom-packages",
+      runUrl:
+        "https://github.com/DeerDaily/prebuilt-tg-bot-api/actions/runs/42",
+      lookup: () => Promise.resolve({ status: "absent" }),
+      readTarball: (pkg) => Promise.resolve(getPayload(payloads, pkg.name)),
+      run: async (program, args) => {
+        // Verify earlier outcomes were persisted to disk BEFORE the next npm command runs.
+        if (index > 0) {
+          const checkpoint = await readFile(summaryPath, "utf8");
+          const prev = at(packages, index - 1);
+          assert.ok(checkpoint.includes(prev.name));
+          assert.ok(checkpoint.includes(prev.version));
+          assert.ok(checkpoint.includes(at(ids, index - 1)));
+          assert.ok(checkpoint.includes(prev.integrity));
+        }
+        commands.push({ program, args });
+        if (index === 2) {
+          throw new Error(
+            "npm stage failed (1): npm error code E409 version already staged",
+          );
+        }
+        const pkg = at(packages, index);
+        return receipt(pkg, at(ids, index++));
+      },
+      onOutcome: (outcomes) =>
+        writeStageSummary(
+          {
+            title: "Binary packages stage summary",
+            commit,
+            dryRun: false,
+            outcomes,
+          },
+          summaryPath,
+        ),
+    });
+
+    assert.ok(result.error);
+    assert.match(result.error.message, /Pending stage conflict/);
+    assert.match(result.error.message, new RegExp(at(packages, 2).name));
+    assert.match(result.error.message, /runs\/42/);
+    assert.deepEqual(
+      result.outcomes.map((o) => o.status),
+      ["staged", "staged", "pending-conflict"],
+    );
+    assert.equal(commands.length, 3);
+    assert.deepEqual(commands[0], {
+      program: "npm",
+      args: [
+        "stage",
+        "publish",
+        join("custom-packages", at(packages, 0).filename),
+        "--registry",
+        "https://registry.npmjs.org",
+        "--access",
+        "public",
+        "--provenance",
+        "--ignore-scripts",
+        "--tag",
+        "build",
+        "--json",
+      ],
+    });
+
+    const summary = await readFile(summaryPath, "utf8");
+    assert.ok(summary.includes(commit));
+    assert.ok(summary.includes(ids[0]));
+    assert.ok(summary.includes(ids[1]));
+    assert.ok(summary.includes(at(packages, 0).integrity));
+    assert.ok(summary.includes(at(packages, 1).integrity));
+    assert.ok(summary.includes(at(packages, 2).name));
+    assert.ok(summary.includes("Staged Packages"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
-test("stagePackages skips identical live versions, stops on integrity mismatch, and honors dryRun", async () => {
-  const packages = binaryPackages();
-  let stageCalls = 0;
+test("stageBinaryBatch enforces full target set, skips identical live versions, fails on mismatch/tamper, and honors dryRun", async () => {
+  const { packages, payloads } = binaryPackages("10.3.0");
+  const forbiddenRun = () =>
+    Promise.reject(new Error("must not invoke npm stage"));
 
-  const liveResult = await stagePackages(packages, {
+  // Missing or duplicate target in the batch fails at the boundary.
+  await assert.rejects(
+    () => stageBinaryBatch(packages.slice(1), { dryRun: true }),
+    /Expected 4 binary packages/,
+  );
+  await assert.rejects(
+    () =>
+      stageBinaryBatch(
+        [at(packages, 0), at(packages, 0), at(packages, 1), at(packages, 2)],
+        { dryRun: true },
+      ),
+    /exactly one package per supported target/,
+  );
+
+  // All live with matching integrity -> every target recorded as live, zero stage calls.
+  const liveResult = await stageBinaryBatch(packages, {
     dryRun: false,
     lookup: (pkg) => Promise.resolve(liveResponse(pkg)),
-    readTarball: () => Promise.resolve(bytes),
-    stage: () => {
-      stageCalls++;
-      return Promise.reject(new Error("must not stage"));
-    },
+    readTarball: (pkg) => Promise.resolve(getPayload(payloads, pkg.name)),
+    run: forbiddenRun,
   });
   assert.equal(liveResult.error, undefined);
-  assert.equal(stageCalls, 0);
-  assert.ok(liveResult.outcomes.every((item) => item.status === "live"));
+  assert.deepEqual(
+    liveResult.outcomes.map((o) => [o.pkg.name, o.status]),
+    packages.map((p) => [p.name, "live"]),
+  );
 
-  const mismatchResult = await stagePackages(packages, {
+  // Live with different bytes -> error, zero stage calls.
+  const mismatch = await stageBinaryBatch(packages, {
     dryRun: false,
     lookup: (pkg) => Promise.resolve(liveResponse(pkg, "sha512-different")),
-    readTarball: () => Promise.resolve(bytes),
-    stage: () => {
-      stageCalls++;
-      return Promise.reject(new Error("must not stage"));
-    },
+    readTarball: (pkg) => Promise.resolve(getPayload(payloads, pkg.name)),
+    run: forbiddenRun,
   });
-  assert.ok(mismatchResult.error);
-  assert.match(mismatchResult.error.message, /different bytes/);
-  assert.equal(stageCalls, 0);
+  assert.match(mismatch.error?.message ?? "", /different bytes/);
 
-  const dryRunResult = await stagePackages(packages, {
+  // Dry run -> every target recorded as dry-run, zero stage calls.
+  const dryRun = await stageBinaryBatch(packages, {
     dryRun: true,
     lookup: () => Promise.resolve({ status: "absent" }),
-    readTarball: () => Promise.resolve(bytes),
-    stage: () => {
-      stageCalls++;
-      return Promise.reject(new Error("must not stage in dry run"));
-    },
+    readTarball: (pkg) => Promise.resolve(getPayload(payloads, pkg.name)),
+    run: forbiddenRun,
   });
-  assert.equal(dryRunResult.error, undefined);
-  assert.equal(stageCalls, 0);
-  assert.ok(dryRunResult.outcomes.every((item) => item.status === "dry-run"));
-});
+  assert.equal(dryRun.error, undefined);
+  assert.deepEqual(
+    dryRun.outcomes.map((o) => [o.pkg.name, o.status]),
+    packages.map((p) => [p.name, "dry-run"]),
+  );
 
-test("stagePackages verifies tarball bytes immediately before invoking stage", async () => {
-  const pkg = at(binaryPackages(), 0);
-  let stageCalls = 0;
-
-  const tamperedResult = await stagePackages([pkg], {
+  // Local verify failure (even for version 0.1.409) stays "error", never "pending-conflict".
+  const { packages: pkgs409, payloads: payloads409 } =
+    binaryPackages("0.1.409");
+  const tampered = await stageBinaryBatch(pkgs409, {
     dryRun: false,
     lookup: () => Promise.resolve({ status: "absent" }),
-    readTarball: () =>
-      Promise.resolve(new TextEncoder().encode("tampered after pack")),
-    stage: () => {
-      stageCalls++;
-      return Promise.reject(new Error("must not stage tampered tarball"));
-    },
+    readTarball: () => Promise.resolve(new TextEncoder().encode("tampered")),
+    run: forbiddenRun,
   });
-  assert.ok(tamperedResult.error);
-  assert.match(tamperedResult.error.message, /Tarball changed/);
-  assert.equal(stageCalls, 0);
+  assert.match(tampered.error?.message ?? "", /Tarball changed/);
   assert.deepEqual(
-    tamperedResult.outcomes.map((outcome) => outcome.status),
+    tampered.outcomes.map((o) => o.status),
     ["error"],
   );
 
-  const shasumMismatchResult = await stagePackages(
-    [{ ...pkg, shasum: "0".repeat(40) }],
-    {
-      dryRun: false,
-      lookup: () => Promise.resolve({ status: "absent" }),
-      readTarball: () => Promise.resolve(bytes),
-      stage: () => {
-        stageCalls++;
-        return Promise.reject(new Error("must not stage on shasum mismatch"));
-      },
-    },
-  );
-  assert.ok(shasumMismatchResult.error);
-  assert.match(shasumMismatchResult.error.message, /Tarball changed/);
-  assert.equal(stageCalls, 0);
-});
-
-test("stagePackages supports noop on live integrity mismatch and beforeStage gating", async () => {
-  const packages = binaryPackages();
-  const firstPkg = at(packages, 0);
-  let stageCalls = 0;
-  let beforeStageCalls = 0;
-
-  const noopResult = await stagePackages([firstPkg], {
-    dryRun: false,
-    onLiveMismatch: "noop",
-    lookup: (pkg) => Promise.resolve(liveResponse(pkg, "sha512-different")),
-    readTarball: () => Promise.resolve(bytes),
-    beforeStage: () => {
-      beforeStageCalls++;
-      return Promise.resolve(undefined);
-    },
-    stage: () => {
-      stageCalls++;
-      return Promise.reject(new Error("must not stage"));
-    },
-  });
-  assert.equal(noopResult.error, undefined);
-  assert.equal(noopResult.blocked, undefined);
-  assert.equal(beforeStageCalls, 0);
-  assert.equal(stageCalls, 0);
-  assert.deepEqual(
-    noopResult.outcomes.map((outcome) => outcome.status),
-    ["live"],
-  );
-  assert.match(
-    at(noopResult.outcomes, 0).detail ?? "",
-    /version unchanged; no-op/,
-  );
-
-  const blockedNotes = ["Waiting for pinned binaries."];
-  const blockedResult = await stagePackages([firstPkg], {
-    dryRun: true,
-    lookup: () => Promise.resolve({ status: "absent" }),
-    readTarball: () => Promise.resolve(bytes),
-    beforeStage: () => {
-      beforeStageCalls++;
-      return Promise.resolve(blockedNotes);
-    },
-    stage: () => {
-      stageCalls++;
-      return Promise.reject(new Error("must not stage"));
-    },
-  });
-  assert.equal(blockedResult.error, undefined);
-  assert.deepEqual(blockedResult.blocked, blockedNotes);
-  assert.deepEqual(blockedResult.outcomes, []);
-  assert.equal(beforeStageCalls, 1);
-  assert.equal(stageCalls, 0);
-
-  beforeStageCalls = 0;
-  const passThroughResult = await stagePackages(packages, {
-    dryRun: true,
-    lookup: () => Promise.resolve({ status: "absent" }),
-    readTarball: () => Promise.resolve(bytes),
-    beforeStage: () => {
-      beforeStageCalls++;
-      return Promise.resolve(undefined);
-    },
-    stage: () => {
-      stageCalls++;
-      return Promise.reject(new Error("must not stage"));
-    },
-  });
-  assert.equal(passThroughResult.error, undefined);
-  assert.equal(passThroughResult.blocked, undefined);
-  assert.equal(beforeStageCalls, 1);
-  assert.equal(passThroughResult.outcomes.length, packages.length);
-
-  const errorResult = await stagePackages([firstPkg], {
+  // Bad receipt (including stageId "409") stays "error" and stops before the next package.
+  let badReceiptRuns = 0;
+  const badReceipt = await stageBinaryBatch(pkgs409, {
     dryRun: false,
     lookup: () => Promise.resolve({ status: "absent" }),
-    readTarball: () => Promise.resolve(bytes),
-    beforeStage: () => Promise.reject(new Error("HTTP 502")),
-    stage: () => {
-      stageCalls++;
-      return Promise.reject(new Error("must not stage"));
+    readTarball: (pkg) => Promise.resolve(getPayload(payloads409, pkg.name)),
+    run: () => {
+      badReceiptRuns++;
+      return Promise.resolve(receipt(at(pkgs409, 0), "409"));
     },
   });
-  assert.ok(errorResult.error);
-  assert.match(errorResult.error.message, /HTTP 502/);
+  assert.equal(badReceiptRuns, 1);
   assert.deepEqual(
-    errorResult.outcomes.map((outcome) => outcome.status),
+    badReceipt.outcomes.map((o) => o.status),
     ["error"],
   );
-  const firstError = at(errorResult.outcomes, 0);
-  assert.equal(firstError.pkg.name, firstPkg.name);
-  assert.match(firstError.detail ?? "", /HTTP 502/);
-  assert.equal(stageCalls, 0);
+
+  // Summary write error propagates directly rather than being classified as an npm error.
+  const calls: string[][] = [];
+  await assert.rejects(
+    () =>
+      stageBinaryBatch(packages, {
+        dryRun: false,
+        lookup: () => Promise.resolve({ status: "absent" }),
+        readTarball: (pkg) => Promise.resolve(getPayload(payloads, pkg.name)),
+        run: (_program, args) => {
+          calls.push(args);
+          return Promise.resolve(receipt(at(packages, 0)));
+        },
+        onOutcome: () => Promise.reject(new Error("summary disk full")),
+      }),
+    { message: "summary disk full" },
+  );
+  assert.equal(calls.length, 1);
+  assert.ok(at(calls, 0).includes("latest"));
+});
+
+test("packPackage rejects manifests declaring scripts before invoking npm", async () => {
+  const root = await mkdtemp(join(tmpdir(), "bot-api-pack-guard-"));
+  let ran = false;
+  try {
+    for (const [dirName, manifest] of [
+      [
+        "launcher",
+        {
+          name: "@deerdaily/bot-api",
+          version: "0.1.0",
+        },
+      ],
+      [
+        "binary",
+        {
+          name: "@deerdaily/bot-api-linux-x64",
+          version: "10.3.0",
+          os: ["linux"],
+          cpu: ["x64"],
+        },
+      ],
+    ] as Array<
+      [string, { name: string; version: string; os?: string[]; cpu?: string[] }]
+    >) {
+      const dir = join(root, dirName);
+      await mkdir(dir, { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({ ...manifest, scripts: { postinstall: "echo nope" } }),
+      );
+      await assert.rejects(
+        () =>
+          packPackage(
+            dir,
+            root,
+            manifest as Parameters<typeof packPackage>[2],
+            () => {
+              ran = true;
+              return Promise.resolve("{}");
+            },
+          ),
+        /must not declare scripts/,
+      );
+    }
+    assert.equal(ran, false);
+
+    // Clean manifest invokes npm pack with --ignore-scripts and --json.
+    const cleanDir = join(root, "clean");
+    const cleanManifest = { name: "@deerdaily/bot-api", version: "0.1.0" };
+    await mkdir(cleanDir, { recursive: true });
+    await writeFile(
+      join(cleanDir, "package.json"),
+      JSON.stringify(cleanManifest),
+    );
+    let packArgs: string[] | undefined;
+    await packPackage(cleanDir, root, cleanManifest, (_program, args) => {
+      packArgs = args;
+      return Promise.resolve(
+        JSON.stringify({
+          "@deerdaily/bot-api": {
+            filename: "deerdaily-bot-api-0.1.0.tgz",
+            integrity: "sha512-ok",
+            shasum: "0".repeat(40),
+          },
+        }),
+      );
+    });
+    assert.ok(packArgs?.includes("--ignore-scripts"));
+    assert.ok(packArgs?.includes("--json"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test("isPendingStageConflict recognizes 409/pending stage messages without false positives", () => {
@@ -354,58 +459,56 @@ test("isPendingStageConflict recognizes 409/pending stage messages without false
     true,
   );
   assert.equal(
-    isPendingStageConflict(new Error("A pending stage already exists")),
-    true,
-  );
-  assert.equal(
     isPendingStageConflict(
       new Error("Release failed", {
-        cause: new Error("npm stage failed", {
-          cause: new Error("E409 Conflict"),
-        }),
+        cause: new Error("E409 Conflict"),
       }),
     ),
     true,
   );
   assert.equal(isPendingStageConflict("pending stage"), true);
   assert.equal(isPendingStageConflict("HTTP 4090"), false);
-  assert.equal(
-    isPendingStageConflict(new Error("ECONNRESET network timeout")),
-    false,
-  );
+  assert.equal(isPendingStageConflict(new Error("ECONNRESET")), false);
 });
 
-test("checkPinnedBinariesLive reports missing 404s cleanly and propagates registry errors", async () => {
-  const allLive = await checkPinnedBinariesLive("10.3.0", (pkg) =>
-    Promise.resolve({
+test("checkPinnedBinariesLive checks every binary target and propagates registry errors", async () => {
+  const names = binaryPackageNames();
+  const seen: string[] = [];
+  const allLive = await checkPinnedBinariesLive("10.3.0", (pkg) => {
+    seen.push(`${pkg.name}@${pkg.version}`);
+    return Promise.resolve({
       status: "live",
       data: {
         name: pkg.name,
         version: pkg.version,
         dist: { integrity: "sha512-x" },
       },
-    }),
-  );
-  assert.deepEqual(allLive, { allLive: true, missing: [] });
-
-  const partial = await checkPinnedBinariesLive("10.3.0", (pkg) =>
-    Promise.resolve(
-      pkg.name === "@deerdaily/bot-api-win32-x64"
-        ? { status: "absent" }
-        : {
-            status: "live",
-            data: {
-              name: pkg.name,
-              version: pkg.version,
-              dist: { integrity: "sha512-x" },
-            },
-          },
-    ),
-  );
-  assert.deepEqual(partial, {
-    allLive: false,
-    missing: ["@deerdaily/bot-api-win32-x64@10.3.0"],
+    });
   });
+  assert.deepEqual(allLive, []);
+  assert.deepEqual(
+    seen,
+    names.map((n) => `${n}@10.3.0`),
+  );
+
+  // Every individual missing binary must be caught (catches skipped lookups).
+  for (const missingName of names) {
+    const missing = await checkPinnedBinariesLive("10.3.0", (pkg) =>
+      Promise.resolve(
+        pkg.name === missingName
+          ? { status: "absent" }
+          : {
+              status: "live",
+              data: {
+                name: pkg.name,
+                version: pkg.version,
+                dist: { integrity: "sha512-x" },
+              },
+            },
+      ),
+    );
+    assert.deepEqual(missing, [`${missingName}@10.3.0`]);
+  }
 
   await assert.rejects(
     () =>
@@ -506,77 +609,6 @@ test("createDeterministicTarGz produces identical bytes across calls and extract
   }
 });
 
-test("stagePublishArgs enforces provenance, ignore-scripts, public access, registry, and tag for latest and build", () => {
-  const latestPkg = at(binaryPackages("10.3.0"), 0);
-  assert.deepEqual(stagePublishArgs(latestPkg, "custom-packages"), [
-    "stage",
-    "publish",
-    join("custom-packages", "deerdaily-bot-api-linux-x64.tgz"),
-    "--registry",
-    "https://registry.npmjs.org",
-    "--access",
-    "public",
-    "--provenance",
-    "--ignore-scripts",
-    "--tag",
-    "latest",
-    "--json",
-  ]);
-
-  const buildPkg = at(binaryPackages("10.3.0-build.1"), 0);
-  assert.deepEqual(stagePublishArgs(buildPkg), [
-    "stage",
-    "publish",
-    join("dist", "packages", "deerdaily-bot-api-linux-x64.tgz"),
-    "--registry",
-    "https://registry.npmjs.org",
-    "--access",
-    "public",
-    "--provenance",
-    "--ignore-scripts",
-    "--tag",
-    "build",
-    "--json",
-  ]);
-});
-
-test("writeStageSummary and createSummaryWriter create parent directories and write formatted markdown", async () => {
-  const root = await mkdtemp(join(tmpdir(), "bot-api-summary-test-"));
-  const destination = join(root, "nested", "stage-summary.md");
-  try {
-    const pkg = at(binaryPackages(), 0);
-    const options = {
-      title: "Launcher package stage summary",
-      commit: "a".repeat(40),
-      dryRun: true,
-      outcomes: [{ pkg, status: "dry-run" as const, detail: "would stage" }],
-      notes: ["Dry run complete."],
-    };
-    await writeStageSummary(options, destination);
-    assert.equal(
-      await readFile(destination, "utf8"),
-      formatStageSummary(options),
-    );
-
-    const writerDest = join(root, "writer", "stage-summary.md");
-    const writeSummary = createSummaryWriter(
-      {
-        title: options.title,
-        commit: options.commit,
-        dryRun: options.dryRun,
-      },
-      writerDest,
-    );
-    await writeSummary(options.outcomes, options.notes);
-    assert.equal(
-      await readFile(writerDest, "utf8"),
-      formatStageSummary(options),
-    );
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
 test("assertMainReleaseContext enforces CI, repo, main ref, SHA, forbidden tokens, and OIDC boundaries", () => {
   const commit = "a".repeat(40);
   const validEnv = (): NodeJS.ProcessEnv => ({
@@ -590,30 +622,19 @@ test("assertMainReleaseContext enforces CI, repo, main ref, SHA, forbidden token
     GITHUB_SERVER_URL: "https://github.com",
     GITHUB_RUN_ID: "12345",
   });
-
-  assert.deepEqual(assertMainReleaseContext(false, validEnv()), {
+  const expected = {
     commit,
     runUrl:
       "https://github.com/DeerDaily/prebuilt-tg-bot-api/actions/runs/12345",
-  });
+  };
 
-  // runUrl is omitted if either GITHUB_SERVER_URL or GITHUB_RUN_ID is missing.
-  assert.deepEqual(
-    assertMainReleaseContext(false, {
-      ...validEnv(),
-      GITHUB_SERVER_URL: undefined,
-    }),
-    { commit, runUrl: undefined },
-  );
-  assert.deepEqual(
-    assertMainReleaseContext(false, {
-      ...validEnv(),
-      GITHUB_RUN_ID: undefined,
-    }),
-    { commit, runUrl: undefined },
-  );
-
-  // Empty-string secret vars (how GitHub Actions expands unset secrets) are allowed.
+  assert.deepEqual(assertMainReleaseContext(false, validEnv()), expected);
+  for (const key of ["GITHUB_SERVER_URL", "GITHUB_RUN_ID"] as const) {
+    assert.deepEqual(
+      assertMainReleaseContext(false, { ...validEnv(), [key]: undefined }),
+      { commit, runUrl: undefined },
+    );
+  }
   for (const dryRun of [false, true]) {
     assert.deepEqual(
       assertMainReleaseContext(dryRun, {
@@ -621,15 +642,10 @@ test("assertMainReleaseContext enforces CI, repo, main ref, SHA, forbidden token
         NPM_TOKEN: "",
         NODE_AUTH_TOKEN: "",
       }),
-      {
-        commit,
-        runUrl:
-          "https://github.com/DeerDaily/prebuilt-tg-bot-api/actions/runs/12345",
-      },
+      expected,
     );
   }
 
-  // Dry run relaxes only OIDC, never the CI/ref/repo/token/SHA security guards.
   for (const oidcOverrides of [
     { ACTIONS_ID_TOKEN_REQUEST_URL: undefined },
     { ACTIONS_ID_TOKEN_REQUEST_URL: "" },
@@ -642,11 +658,7 @@ test("assertMainReleaseContext enforces CI, repo, main ref, SHA, forbidden token
   ]) {
     assert.deepEqual(
       assertMainReleaseContext(true, { ...validEnv(), ...oidcOverrides }),
-      {
-        commit,
-        runUrl:
-          "https://github.com/DeerDaily/prebuilt-tg-bot-api/actions/runs/12345",
-      },
+      expected,
     );
     assert.throws(
       () =>
@@ -655,65 +667,26 @@ test("assertMainReleaseContext enforces CI, repo, main ref, SHA, forbidden token
     );
   }
 
-  const rejectedGuards: Array<{
-    name: string;
-    overrides: NodeJS.ProcessEnv;
-    pattern: RegExp;
-  }> = [
-    { name: "missing CI", overrides: { CI: undefined }, pattern: /CI-only/ },
-    {
-      name: "missing GITHUB_ACTIONS",
-      overrides: { GITHUB_ACTIONS: "false" },
-      pattern: /GitHub Actions/,
-    },
-    {
-      name: "wrong GITHUB_REPOSITORY",
-      overrides: { GITHUB_REPOSITORY: "other/prebuilt-tg-bot-api" },
-      pattern: /restricted to DeerDaily\/prebuilt-tg-bot-api/,
-    },
-    {
-      name: "feature branch GITHUB_REF",
-      overrides: { GITHUB_REF: "refs/heads/feature" },
-      pattern: /refs\/heads\/main/,
-    },
-    {
-      name: "PR merge GITHUB_REF",
-      overrides: { GITHUB_REF: "refs/pull/42/merge" },
-      pattern: /refs\/heads\/main/,
-    },
-    {
-      name: "forbidden NPM_TOKEN",
-      overrides: { NPM_TOKEN: "npm_secret" },
-      pattern: /NPM_TOKEN must not be passed/,
-    },
-    {
-      name: "forbidden NODE_AUTH_TOKEN",
-      overrides: { NODE_AUTH_TOKEN: "npm_secret" },
-      pattern: /NODE_AUTH_TOKEN must not be passed/,
-    },
-    {
-      name: "missing GITHUB_SHA",
-      overrides: { GITHUB_SHA: undefined },
-      pattern: /40-character GITHUB_SHA/,
-    },
-    {
-      name: "short GITHUB_SHA",
-      overrides: { GITHUB_SHA: "a".repeat(39) },
-      pattern: /40-character GITHUB_SHA/,
-    },
-    {
-      name: "uppercase GITHUB_SHA",
-      overrides: { GITHUB_SHA: "A".repeat(40) },
-      pattern: /40-character GITHUB_SHA/,
-    },
+  const rejectedGuards: Array<[NodeJS.ProcessEnv, RegExp]> = [
+    [{ CI: undefined }, /CI-only/],
+    [{ GITHUB_ACTIONS: "false" }, /GitHub Actions/],
+    [
+      { GITHUB_REPOSITORY: "other/prebuilt-tg-bot-api" },
+      /restricted to DeerDaily\/prebuilt-tg-bot-api/,
+    ],
+    [{ GITHUB_REF: "refs/heads/feature" }, /refs\/heads\/main/],
+    [{ GITHUB_REF: "refs/pull/42/merge" }, /refs\/heads\/main/],
+    [{ NPM_TOKEN: "npm_secret" }, /NPM_TOKEN must not be passed/],
+    [{ NODE_AUTH_TOKEN: "npm_secret" }, /NODE_AUTH_TOKEN must not be passed/],
+    [{ GITHUB_SHA: undefined }, /40-character GITHUB_SHA/],
+    [{ GITHUB_SHA: "a".repeat(39) }, /40-character GITHUB_SHA/],
+    [{ GITHUB_SHA: "A".repeat(40) }, /40-character GITHUB_SHA/],
   ];
-
-  for (const { name, overrides, pattern } of rejectedGuards) {
+  for (const [overrides, pattern] of rejectedGuards) {
     for (const dryRun of [false, true]) {
       assert.throws(
         () => assertMainReleaseContext(dryRun, { ...validEnv(), ...overrides }),
         pattern,
-        `Expected ${name} to fail with dryRun=${dryRun}`,
       );
     }
   }

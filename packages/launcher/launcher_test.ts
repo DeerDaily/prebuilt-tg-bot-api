@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
 import {
@@ -15,9 +15,19 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
-import type { Readable } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  childStatus,
+  closeServer,
+  killProcessGroupQuietly,
+  killQuietly,
+  lineReader,
+  parseReadyPid,
+  processGroup,
+  statusWithin,
+  unusedPort,
+} from "../../scripts/test-helpers.ts";
 import { argumentsFor, createServer, readinessHost } from "./src/api.ts";
 import { spawnServer } from "./src/process.ts";
 import { TARGETS, targetById, targetFor } from "./src/targets.ts";
@@ -36,21 +46,6 @@ function withRuntime<T>(fn: () => T): T {
   }
 }
 
-async function unusedPort(): Promise<number> {
-  const listener = createNetServer();
-  listener.listen(0, "127.0.0.1");
-  await once(listener, "listening");
-  const address = listener.address();
-  if (!address || typeof address === "string") {
-    throw new Error("Expected TCP address");
-  }
-  const { port } = address;
-  await new Promise<void>((resolve, reject) =>
-    listener.close((error) => (error ? reject(error) : resolve())),
-  );
-  return port;
-}
-
 async function mockServer(args: string[] = [], readyTimeoutMs = 2000) {
   const port = await unusedPort();
   return withRuntime(() =>
@@ -66,116 +61,6 @@ async function mockServer(args: string[] = [], readyTimeoutMs = 2000) {
       (flags) => spawnServer([fixture, ...flags]),
     ),
   );
-}
-
-interface ExitStatus {
-  code: number | null;
-  signal: NodeJS.Signals | null;
-}
-
-function childStatus(child: ChildProcess): Promise<ExitStatus> {
-  if (child.exitCode !== null || child.signalCode !== null) {
-    return Promise.resolve({
-      code: child.exitCode,
-      signal: child.signalCode,
-    });
-  }
-  return new Promise((resolve, reject) => {
-    child.once("error", reject);
-    child.once("exit", (code, signal) => resolve({ code, signal }));
-  });
-}
-
-function statusWithin(
-  status: Promise<ExitStatus>,
-  timeoutMs = 5_000,
-): Promise<ExitStatus> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  return Promise.race([
-    status,
-    new Promise<never>((_, reject) => {
-      timer = setTimeout(
-        () => reject(new Error(`still running after ${timeoutMs}ms`)),
-        timeoutMs,
-      );
-    }),
-  ]).finally(() => clearTimeout(timer));
-}
-
-/** Reads stdout line by line; each read fails instead of hanging. */
-function lineReader(stream: Readable) {
-  let buffer = "";
-  let ended = false;
-  let streamError: unknown;
-  const waiters: Array<() => void> = [];
-  const wake = () => {
-    while (waiters.length) waiters.shift()?.();
-  };
-  stream.setEncoding("utf8");
-  stream.on("data", (chunk: string) => {
-    buffer += chunk;
-    wake();
-  });
-  stream.on("end", () => {
-    ended = true;
-    wake();
-  });
-  stream.on("error", (error) => {
-    streamError = error;
-    wake();
-  });
-  return {
-    async next(timeoutMs = 5_000): Promise<string> {
-      const deadline = performance.now() + timeoutMs;
-      while (!buffer.includes("\n")) {
-        if (streamError) throw streamError;
-        if (ended) throw new Error("output ended");
-        const remaining = deadline - performance.now();
-        if (remaining <= 0) throw new Error(`no output within ${timeoutMs}ms`);
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        await new Promise<void>((resolve, reject) => {
-          const onWake = () => {
-            clearTimeout(timer);
-            resolve();
-          };
-          waiters.push(onWake);
-          timer = setTimeout(() => {
-            const index = waiters.indexOf(onWake);
-            if (index >= 0) waiters.splice(index, 1);
-            reject(new Error(`no output within ${timeoutMs}ms`));
-          }, remaining);
-        });
-      }
-      const index = buffer.indexOf("\n");
-      const line = buffer.slice(0, index).replace(/\r$/, "");
-      buffer = buffer.slice(index + 1);
-      return line;
-    },
-    cancel(): void {
-      stream.destroy();
-    },
-  };
-}
-
-function killQuietly(
-  pid: number | undefined,
-  signal: NodeJS.Signals = "SIGKILL",
-) {
-  if (pid === undefined) return;
-  try {
-    process.kill(pid, signal);
-  } catch {
-    /* Already exited. */
-  }
-}
-
-function processGroup(pid: number): Promise<number> {
-  return new Promise((resolve, reject) => {
-    execFile("ps", ["-o", "pgid=", "-p", String(pid)], (error, stdout) => {
-      if (error) reject(error);
-      else resolve(Number(stdout.trim()));
-    });
-  });
 }
 
 test("all four supported targets", () => {
@@ -387,14 +272,6 @@ test("readiness timeout leaves stop available", async () => {
   }
 });
 
-async function closeHttpServer(server: HttpServer): Promise<void> {
-  const closed = new Promise<void>((resolve, reject) =>
-    server.close((error) => (error ? reject(error) : resolve())),
-  );
-  server.closeAllConnections();
-  await closed;
-}
-
 async function closeNetServer(
   server: NetServer,
   sockets: Set<Socket>,
@@ -456,7 +333,7 @@ test("ready probes Fetch-blocked ports using node:http", async (t) => {
     await server.ready();
   } finally {
     await server.stop();
-    await closeHttpServer(httpServer);
+    await closeServer(httpServer);
   }
 });
 
@@ -499,7 +376,7 @@ test("ready rejects an unrelated HTTP server on the port", async () => {
       await assert.rejects(server.ready(), /did not respond/);
     } finally {
       await server.stop();
-      await closeHttpServer(httpServer);
+      await closeServer(httpServer);
     }
   }
 });
@@ -804,7 +681,7 @@ test("terminal Ctrl+C reaches the server exactly once", {
   const output = lineReader(launcher.stdout);
   let server: number | undefined;
   try {
-    server = Number((await output.next()).replace("ready ", ""));
+    server = parseReadyPid(await output.next());
     // Sharing the group would deliver Ctrl+C twice. Whether upstream then
     // sees two quit signals is a race, so assert the cause directly.
     assert.notEqual(await processGroup(server), launcher.pid);
@@ -817,7 +694,7 @@ test("terminal Ctrl+C reaches the server exactly once", {
       killQuietly(launcher.pid, "SIGTERM");
       await statusWithin(status, 500).catch(() => {});
     }
-    if (launcher.pid !== undefined) killQuietly(-launcher.pid);
+    killProcessGroupQuietly(launcher.pid);
     killQuietly(server);
     output.cancel();
     await status;

@@ -1,48 +1,35 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import process from "node:process";
-import { checkVersions } from "./check-versions.ts";
+import {
+  checkVersions,
+  expectedOptionalDependencies,
+} from "./check-versions.ts";
 import { command, isMain } from "./command.ts";
 import {
   assertMainReleaseContext,
   checkPinnedBinariesLive,
+  createSummaryWriter,
   distTagFor,
-  formatStageSummary,
   lookupPublicVersion,
-  registry,
+  PACKAGES_DIR,
+  readStagedTarball,
   type StagedPackage,
-  type StageOutcome,
   stagePackages,
+  stageTarball,
   verifyTarball,
 } from "./release.ts";
-import { LAUNCHER_PACKAGE, TARGETS } from "./targets.ts";
-
-const summaryPath = "dist/stage-summary.md";
-
-async function writeSummary(
-  commit: string,
-  dryRun: boolean,
-  outcomes: StageOutcome[],
-  notes: string[] = [],
-): Promise<void> {
-  await mkdir("dist", { recursive: true });
-  await writeFile(
-    summaryPath,
-    formatStageSummary({
-      title: "Launcher package stage summary",
-      commit,
-      dryRun,
-      outcomes,
-      notes,
-    }),
-    "utf8",
-  );
-}
+import { LAUNCHER_PACKAGE } from "./targets.ts";
 
 async function main(): Promise<void> {
   const dryRun = process.env.DRY_RUN === "true";
   const { commit, runUrl } = assertMainReleaseContext(dryRun);
+  const writeSummary = createSummaryWriter({
+    title: "Launcher package stage summary",
+    commit,
+    dryRun,
+  });
   await checkVersions();
 
   const upstream = JSON.parse(await readFile("upstream.json", "utf8")) as {
@@ -56,24 +43,14 @@ async function main(): Promise<void> {
     optionalDependencies?: Record<string, string>;
   };
   assert.equal(manifest.name, LAUNCHER_PACKAGE);
-  const binaryVersions = new Set(
-    TARGETS.map(
-      (target) => manifest.optionalDependencies?.[target.packageName],
-    ),
+  assert.deepEqual(
+    manifest.optionalDependencies,
+    expectedOptionalDependencies(upstream.version),
+    "Launcher optionalDependencies must match the supported targets and upstream.json",
   );
-  assert.equal(
-    binaryVersions.size,
-    1,
-    "Launcher optionalDependencies must pin one exact binary version",
-  );
-  const binaryVersion = [...binaryVersions][0];
-  assert.equal(
-    binaryVersion,
-    upstream.version,
-    "Launcher optionalDependencies must match upstream.json",
-  );
+  const binaryVersion = upstream.version;
 
-  await mkdir("dist/packages", { recursive: true });
+  await mkdir(PACKAGES_DIR, { recursive: true });
   const info = (
     JSON.parse(
       await command("npm", [
@@ -82,7 +59,7 @@ async function main(): Promise<void> {
         "--ignore-scripts",
         "--json",
         "--pack-destination",
-        resolve("dist/packages"),
+        resolve(PACKAGES_DIR),
       ]),
     ) as Record<string, { filename: string; integrity: string; shasum: string }>
   )[manifest.name];
@@ -110,10 +87,7 @@ async function main(): Promise<void> {
     shasum: info.shasum,
     tag: distTagFor(manifest.version),
   };
-  verifyTarball(
-    launcherPkg,
-    await readFile(`dist/packages/${launcherPkg.filename}`),
-  );
+  verifyTarball(launcherPkg, await readStagedTarball(launcherPkg));
 
   let missingBinaries: string[] = [];
   const result = await stagePackages([launcherPkg], {
@@ -134,34 +108,20 @@ async function main(): Promise<void> {
         "Approve the staged binary packages with npm 2FA, wait for npm propagation, then re-run `publish-launcher.yml`.",
       ];
     },
-    readTarball: (pkg) => readFile(`dist/packages/${pkg.filename}`),
-    stage: (pkg) =>
-      command("npm", [
-        "stage",
-        "publish",
-        `dist/packages/${pkg.filename}`,
-        "--registry",
-        registry,
-        "--access",
-        "public",
-        "--provenance",
-        "--ignore-scripts",
-        "--tag",
-        pkg.tag,
-        "--json",
-      ]),
-    onOutcome: (outcomes) => writeSummary(commit, dryRun, outcomes),
+    readTarball: readStagedTarball,
+    stage: stageTarball,
+    onOutcome: writeSummary,
   });
 
   if (result.error) {
-    await writeSummary(commit, dryRun, result.outcomes, [
+    await writeSummary(result.outcomes, [
       `Staging stopped: ${result.error.message}`,
     ]);
     throw result.error;
   }
 
   if (result.blocked) {
-    await writeSummary(commit, dryRun, result.outcomes, result.blocked);
+    await writeSummary(result.outcomes, result.blocked);
     console.log(
       `Pinned binary packages not yet live (${missingBinaries.join(", ")}); approve binaries first and re-run.`,
     );
@@ -183,7 +143,7 @@ async function main(): Promise<void> {
           ]
         : []),
     ];
-    await writeSummary(commit, dryRun, result.outcomes, notes);
+    await writeSummary(result.outcomes, notes);
     console.log(
       `${launcherPkg.name}@${launcherPkg.version} is already live on npm; no-op.`,
     );
@@ -191,16 +151,14 @@ async function main(): Promise<void> {
   }
 
   if (dryRun) {
-    await writeSummary(commit, dryRun, result.outcomes, [
-      "Dry run: skipped npm staging.",
-    ]);
+    await writeSummary(result.outcomes, ["Dry run: skipped npm staging."]);
     console.log(
       "Dry run complete: verified launcher tarball and live binary pins.",
     );
     return;
   }
 
-  await writeSummary(commit, dryRun, result.outcomes, [
+  await writeSummary(result.outcomes, [
     `All four pinned binary packages (\`${binaryVersion}\`) are live on npm.`,
   ]);
   console.log(
@@ -208,4 +166,4 @@ async function main(): Promise<void> {
   );
 }
 
-if (isMain(import.meta.url)) await main();
+if (isMain(import.meta)) await main();

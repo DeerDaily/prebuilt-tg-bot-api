@@ -5,6 +5,14 @@ import { isMain } from "./command.ts";
 import { LAUNCHER_PACKAGE, PACKAGE_SCOPE, TARGETS } from "./targets.ts";
 import { binaryVersionPattern } from "./versions.ts";
 
+export function expectedOptionalDependencies(
+  version: string,
+): Record<string, string> {
+  return Object.fromEntries(
+    TARGETS.map((target) => [target.packageName, version]),
+  );
+}
+
 export async function checkVersions(root = "."): Promise<void> {
   const read = async (path: string) =>
     JSON.parse(await readFile(join(root, path), "utf8"));
@@ -25,15 +33,10 @@ export async function checkVersions(root = "."): Promise<void> {
     undefined,
     "Launcher package.json must not declare runtime dependencies",
   );
-  assert.ok(
-    launcher.optionalDependencies &&
-      typeof launcher.optionalDependencies === "object",
-    "Launcher package.json must declare optionalDependencies",
-  );
   assert.deepEqual(
-    new Set(Object.keys(launcher.optionalDependencies)),
-    new Set(TARGETS.map((target) => target.packageName)),
-    "Launcher package.json optionalDependencies must match the supported targets",
+    launcher.optionalDependencies,
+    expectedOptionalDependencies(pin.version),
+    `Launcher package.json optionalDependencies must match the supported targets at ${pin.version}`,
   );
   for (const target of TARGETS) {
     assert.equal(target.id, `${target.os}-${target.cpu}`);
@@ -44,15 +47,10 @@ export async function checkVersions(root = "."): Promise<void> {
     const pkg = await read(`packages/binaries/${target.id}/package.json`);
     assert.equal(pkg.name, target.packageName);
     assert.equal(pkg.version, pin.version);
-    assert.equal(
-      launcher.optionalDependencies[pkg.name],
-      pin.version,
-      `Launcher package.json must pin ${pkg.name}@${pin.version}`,
-    );
     assert.deepEqual(pkg.os, [target.os]);
     assert.deepEqual(pkg.cpu, [target.cpu]);
     assert.equal(pkg.libc, undefined);
   }
   console.log(`Binary packages and launcher pins agree: ${pin.version}`);
 }
-if (isMain(import.meta.url)) await checkVersions();
+if (isMain(import.meta)) await checkVersions();

@@ -1,11 +1,18 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
-import { command, windowsNpmInvocation } from "./command.ts";
+import { pathToFileURL } from "node:url";
+import {
+  command,
+  isMain,
+  mergeEnv,
+  runCommand,
+  windowsNpmInvocation,
+} from "./command.ts";
 
 function execOutput(executable: string, argv: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -94,5 +101,91 @@ test("Windows npm prefix selection uses the final command's working directory", 
     if (previousPath === undefined) delete process.env.PATH;
     else process.env.PATH = previousPath;
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("isMain honors boolean import.meta.main and falls back to realpathSync (including symlinks)", async () => {
+  assert.equal(isMain({ url: "file:///nonexistent.ts", main: true }), true);
+  assert.equal(isMain({ url: import.meta.url, main: false }), false);
+  assert.equal(isMain({ url: "file:///nonexistent-entry.ts" }), false);
+
+  const root = await mkdtemp(join(tmpdir(), "bot-api-ismain-"));
+  const target = join(root, "entry.ts");
+  const link = join(root, "entry-link.ts");
+  const commandUrl = pathToFileURL(
+    join(process.cwd(), "scripts", "command.ts"),
+  ).href;
+  try {
+    await writeFile(
+      target,
+      `import { isMain } from ${JSON.stringify(commandUrl)};\nconsole.log(isMain({ url: import.meta.url }));\n`,
+    );
+    assert.equal(
+      (await command(process.execPath, [target])).trim(),
+      "true",
+      "Direct execution should match via realpathSync fallback",
+    );
+    if (process.platform !== "win32") {
+      await symlink(target, link);
+      assert.equal(
+        (await command(process.execPath, [link])).trim(),
+        "true",
+        "Symlinked execution should match via realpathSync fallback",
+      );
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("mergeEnv and runCommand capture output, return non-zero codes, and handle unset/case-insensitive env keys", async () => {
+  const merged = mergeEnv(
+    { KEEP: "updated", REMOVE: undefined, ADDED: "yes" },
+    { KEEP: "old", REMOVE: "gone", UNCHANGED: "same" },
+    false,
+  );
+  assert.deepEqual(merged, {
+    KEEP: "updated",
+    REMOVE: undefined,
+    UNCHANGED: "same",
+    ADDED: "yes",
+  });
+
+  const winMerged = mergeEnv(
+    { TELEGRAM_BOT_API_BINARY: undefined, Path: "C:\\bin" },
+    { Telegram_Bot_Api_Binary: "C:\\fake.exe", PATH: "C:\\old", OTHER: "1" },
+    true,
+  );
+  assert.equal("Telegram_Bot_Api_Binary" in winMerged, false);
+  assert.equal(winMerged.TELEGRAM_BOT_API_BINARY, undefined);
+  assert.equal("PATH" in winMerged, false);
+  assert.equal(winMerged.Path, "C:\\bin");
+  assert.equal(winMerged.OTHER, "1");
+
+  const previous = process.env.BOT_API_COMMAND_TEST_REMOVE;
+  process.env.BOT_API_COMMAND_TEST_REMOVE = "present";
+  try {
+    const result = await runCommand(
+      process.execPath,
+      [
+        "-e",
+        'console.log(JSON.stringify({ kept: process.env.BOT_API_COMMAND_TEST_KEEP, removed: "BOT_API_COMMAND_TEST_REMOVE" in process.env })); console.error("err-line"); process.exitCode = 7;',
+      ],
+      {
+        env: {
+          BOT_API_COMMAND_TEST_KEEP: "ok",
+          BOT_API_COMMAND_TEST_REMOVE: undefined,
+        },
+      },
+    );
+    assert.equal(result.code, 7);
+    assert.deepEqual(JSON.parse(result.stdout), {
+      kept: "ok",
+      removed: false,
+    });
+    assert.equal(result.stderr.trim(), "err-line");
+  } finally {
+    if (previous === undefined) delete process.env.BOT_API_COMMAND_TEST_REMOVE;
+    else process.env.BOT_API_COMMAND_TEST_REMOVE = previous;
   }
 });

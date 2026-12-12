@@ -1,46 +1,24 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import process from "node:process";
 import { assemble, type PackedPackage } from "./assemble.ts";
 import { command, isMain } from "./command.ts";
 import {
   assertMainReleaseContext,
   binaryPackageNames,
+  createSummaryWriter,
   distTagFor,
-  formatStageSummary,
   type GitHubRelease,
   lookupPublicVersion,
   planDraftRelease,
-  registry,
+  readStagedTarball,
   repository,
   type StagedPackage,
-  type StageOutcome,
   stagePackages,
+  stageTarball,
   verifyTarball,
 } from "./release.ts";
-
-const summaryPath = "dist/stage-summary.md";
-
-async function writeSummary(
-  commit: string,
-  dryRun: boolean,
-  outcomes: StageOutcome[],
-  notes: string[] = [],
-): Promise<void> {
-  await mkdir("dist", { recursive: true });
-  await writeFile(
-    summaryPath,
-    formatStageSummary({
-      title: "Binary packages stage summary",
-      commit,
-      dryRun,
-      outcomes,
-      notes,
-    }),
-    "utf8",
-  );
-}
 
 async function verifyTagPointsToCommit(
   tag: string,
@@ -130,6 +108,11 @@ async function createOrUpdateDraftRelease(
 async function main(): Promise<void> {
   const dryRun = process.env.DRY_RUN === "true";
   const { commit, runUrl } = assertMainReleaseContext(dryRun);
+  const writeSummary = createSummaryWriter({
+    title: "Binary packages stage summary",
+    commit,
+    dryRun,
+  });
   const upstream = JSON.parse(await readFile("upstream.json", "utf8")) as {
     version: string;
   };
@@ -166,7 +149,7 @@ async function main(): Promise<void> {
       shasum: pkg.shasum,
       tag: distTagFor(pkg.version),
     };
-    verifyTarball(staged, await readFile(`dist/packages/${staged.filename}`));
+    verifyTarball(staged, await readStagedTarball(staged));
     packages.push(staged);
   }
 
@@ -174,27 +157,13 @@ async function main(): Promise<void> {
     dryRun,
     runUrl,
     lookup: lookupPublicVersion,
-    readTarball: (pkg) => readFile(`dist/packages/${pkg.filename}`),
-    stage: (pkg) =>
-      command("npm", [
-        "stage",
-        "publish",
-        `dist/packages/${pkg.filename}`,
-        "--registry",
-        registry,
-        "--access",
-        "public",
-        "--provenance",
-        "--ignore-scripts",
-        "--tag",
-        pkg.tag,
-        "--json",
-      ]),
-    onOutcome: (outcomes) => writeSummary(commit, dryRun, outcomes),
+    readTarball: readStagedTarball,
+    stage: stageTarball,
+    onOutcome: writeSummary,
   });
 
   if (result.error) {
-    await writeSummary(commit, dryRun, result.outcomes, [
+    await writeSummary(result.outcomes, [
       `Staging stopped: ${result.error.message}`,
       "Skipped GitHub draft release updates because not all packages were staged/verified.",
     ]);
@@ -202,7 +171,7 @@ async function main(): Promise<void> {
   }
 
   if (dryRun) {
-    await writeSummary(commit, dryRun, result.outcomes, [
+    await writeSummary(result.outcomes, [
       "Dry run: skipped both npm staging and GitHub draft release writes.",
     ]);
     console.log("Dry run complete: verified assembled binaries and tarballs.");
@@ -218,17 +187,17 @@ async function main(): Promise<void> {
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    await writeSummary(commit, dryRun, result.outcomes, [
+    await writeSummary(result.outcomes, [
       `GitHub draft release failed: ${message}`,
     ]);
     throw error;
   }
 
-  await writeSummary(commit, dryRun, result.outcomes, [
+  await writeSummary(result.outcomes, [
     `Draft GitHub Release \`binaries-v${upstream.version}\`: ${draftUrl}`,
     "After approving all four binary packages on npm with 2FA, publish the draft GitHub Release and trigger or re-run `publish-launcher.yml`.",
   ]);
   console.log(`Staged binaries and prepared draft release: ${draftUrl}`);
 }
 
-if (isMain(import.meta.url)) await main();
+if (isMain(import.meta)) await main();

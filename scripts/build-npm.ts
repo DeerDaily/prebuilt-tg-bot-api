@@ -123,4 +123,4 @@ export async function buildLauncher(): Promise<void> {
   );
 }
 
-if (isMain(import.meta.url)) await buildLauncher();
+if (isMain(import.meta)) await buildLauncher();

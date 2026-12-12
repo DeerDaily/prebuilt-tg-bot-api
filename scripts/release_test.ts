@@ -8,6 +8,7 @@ import {
   binaryPackageNames,
   checkPinnedBinariesLive,
   createDeterministicTarGz,
+  createSummaryWriter,
   distTagFor,
   formatStageSummary,
   type GitHubRelease,
@@ -18,8 +19,10 @@ import {
   type StagedPackage,
   type StageOutcome,
   stagePackages,
+  stagePublishArgs,
   stageReceipt,
   verifyTarball,
+  writeStageSummary,
 } from "./release.ts";
 
 const bytes = new TextEncoder().encode("test package payload");
@@ -475,6 +478,77 @@ test("createDeterministicTarGz produces identical bytes across calls and extract
     assert.equal(
       await readFile(join(root, "LICENSES", "b.txt"), "utf8"),
       "second file\n",
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("stagePublishArgs enforces provenance, ignore-scripts, public access, registry, and tag for latest and build", () => {
+  const latestPkg = binaryPackages("10.3.0")[0];
+  assert.deepEqual(stagePublishArgs(latestPkg, "custom-packages"), [
+    "stage",
+    "publish",
+    join("custom-packages", "deerdaily-bot-api-linux-x64.tgz"),
+    "--registry",
+    "https://registry.npmjs.org",
+    "--access",
+    "public",
+    "--provenance",
+    "--ignore-scripts",
+    "--tag",
+    "latest",
+    "--json",
+  ]);
+
+  const buildPkg = binaryPackages("10.3.0-build.1")[0];
+  assert.deepEqual(stagePublishArgs(buildPkg), [
+    "stage",
+    "publish",
+    join("dist", "packages", "deerdaily-bot-api-linux-x64.tgz"),
+    "--registry",
+    "https://registry.npmjs.org",
+    "--access",
+    "public",
+    "--provenance",
+    "--ignore-scripts",
+    "--tag",
+    "build",
+    "--json",
+  ]);
+});
+
+test("writeStageSummary and createSummaryWriter create parent directories and write formatted markdown", async () => {
+  const root = await mkdtemp(join(tmpdir(), "bot-api-summary-test-"));
+  const destination = join(root, "nested", "stage-summary.md");
+  try {
+    const pkg = binaryPackages()[0];
+    const options = {
+      title: "Launcher package stage summary",
+      commit: "a".repeat(40),
+      dryRun: true,
+      outcomes: [{ pkg, status: "dry-run" as const, detail: "would stage" }],
+      notes: ["Dry run complete."],
+    };
+    await writeStageSummary(options, destination);
+    assert.equal(
+      await readFile(destination, "utf8"),
+      formatStageSummary(options),
+    );
+
+    const writerDest = join(root, "writer", "stage-summary.md");
+    const writeSummary = createSummaryWriter(
+      {
+        title: options.title,
+        commit: options.commit,
+        dryRun: options.dryRun,
+      },
+      writerDest,
+    );
+    await writeSummary(options.outcomes, options.notes);
+    assert.equal(
+      await readFile(writerDest, "utf8"),
+      formatStageSummary(options),
     );
   } finally {
     await rm(root, { recursive: true, force: true });

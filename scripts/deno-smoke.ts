@@ -1,81 +1,13 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import type { PackedPackage } from "./assemble.ts";
-import { testRegistry } from "./registry.ts";
-import { LAUNCHER_PACKAGE, PACKAGE_SCOPE, targetById } from "./targets.ts";
-
-interface ProcessResult {
-  code: number;
-  stdout: string;
-  stderr: string;
-}
-
-function runDeno(
-  args: string[],
-  cwd: string,
-  denoDir: string,
-): Promise<ProcessResult> {
-  return new Promise((resolvePromise, reject) => {
-    const env: Record<string, string> = {};
-    for (const [key, value] of Object.entries(process.env)) {
-      if (value !== undefined) env[key] = value;
-    }
-    env.DENO_DIR = denoDir;
-    delete env.TELEGRAM_BOT_API_BINARY;
-    const child = spawn("deno", args, {
-      cwd,
-      env,
-      shell: false,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => (stdout += chunk));
-    child.stderr.on("data", (chunk: string) => (stderr += chunk));
-    child.once("error", reject);
-    child.once("close", (code, signal) => {
-      resolvePromise({ code: code ?? (signal ? 1 : 0), stdout, stderr });
-    });
-  });
-}
-
-function listening(port: number): Promise<boolean> {
-  return new Promise((resolve, reject) => {
-    const socket = createConnection({ host: "127.0.0.1", port });
-    socket.once("connect", () => {
-      socket.destroy();
-      resolve(true);
-    });
-    socket.once("error", (error: NodeJS.ErrnoException) => {
-      socket.destroy();
-      if (error.code === "ECONNREFUSED") resolve(false);
-      else reject(error);
-    });
-  });
-}
-
-async function unusedPort(): Promise<number> {
-  const listener = createServer();
-  listener.listen(0, "127.0.0.1");
-  await once(listener, "listening");
-  const address = listener.address();
-  if (!address || typeof address === "string") {
-    throw new Error("Expected TCP address");
-  }
-  const { port } = address;
-  await new Promise<void>((resolve, reject) =>
-    listener.close((error) => (error ? reject(error) : resolve())),
-  );
-  return port;
-}
+import { configureDenoTestRegistry, testRegistry } from "./registry.ts";
+import { PACKAGES_DIR } from "./release.ts";
+import { LAUNCHER_PACKAGE, targetById } from "./targets.ts";
+import { listening, runDeno, unusedPort } from "./test-helpers.ts";
 
 if (process.env.CI !== "true") {
   throw new Error("Native smoke tests are CI-only");
@@ -96,19 +28,13 @@ const packages = JSON.parse(
 const root = await mkdtemp(join(tmpdir(), "bot-api-deno-smoke-"));
 try {
   const downloaded = new Set<string>();
-  const registry = await testRegistry(packages, "dist/packages", (name) =>
+  const registry = await testRegistry(packages, PACKAGES_DIR, (name) =>
     downloaded.add(name),
   );
   try {
     const consumer = join(root, "consumer");
     const denoDir = join(root, "deno-dir");
-    await mkdir(consumer);
-    // Deno discovers local .npmrc files relative to a workspace manifest.
-    await writeFile(join(consumer, "deno.json"), "{}\n");
-    await writeFile(
-      join(consumer, ".npmrc"),
-      `${PACKAGE_SCOPE}:registry=http://127.0.0.1:${registry.port}/\n`,
-    );
+    await configureDenoTestRegistry(registry, consumer);
 
     // 1. CLI via npm: specifier with TELEGRAM_BOT_API_BINARY unset and --no-prompt.
     const helpResult = await runDeno(
@@ -121,8 +47,7 @@ try {
         `npm:${LAUNCHER_PACKAGE}@${launcher.version}`,
         "--help",
       ],
-      consumer,
-      denoDir,
+      { cwd: consumer, denoDir },
     );
     const helpOutput = helpResult.stdout + helpResult.stderr;
     assert.equal(helpResult.code, 0, helpOutput);
@@ -182,8 +107,7 @@ try {
             String(port),
             dataDir,
           ],
-          consumer,
-          denoDir,
+          { cwd: consumer, denoDir },
         );
         assert.equal(result.code, 0, result.stdout + result.stderr);
         assert.match(result.stdout, /deno-smoke-ready \d+/);

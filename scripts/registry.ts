@@ -1,7 +1,11 @@
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import type { PackedPackage } from "./assemble.ts";
+import { command } from "./command.ts";
+import { PACKAGES_DIR } from "./release.ts";
+import { PACKAGE_SCOPE } from "./targets.ts";
+import { closeServer } from "./test-helpers.ts";
 
 export interface TestRegistry {
   readonly port: number;
@@ -11,7 +15,7 @@ export interface TestRegistry {
 /** Loopback-only registry for testing real npm tarballs before public publication. */
 export async function testRegistry(
   packages: PackedPackage[],
-  tarballDirectory = "dist/packages",
+  tarballDirectory = PACKAGES_DIR,
   onTarball?: (name: string) => void,
 ): Promise<TestRegistry> {
   let port = 0;
@@ -70,11 +74,72 @@ export async function testRegistry(
       return port;
     },
     shutdown() {
-      const closed = new Promise<void>((resolve, reject) =>
-        server.close((error) => (error ? reject(error) : resolve())),
-      );
-      server.closeAllConnections();
-      return closed;
+      return closeServer(server);
     },
   };
+}
+
+export interface InstalledFromTestRegistry {
+  npmrc: string;
+  registryUrl: string;
+  env: Record<string, string>;
+}
+
+/**
+ * Configures a consumer directory against a loopback test registry and runs an
+ * isolated `npm install --ignore-scripts --no-audit --no-fund`.
+ */
+export async function installFromTestRegistry(
+  registry: TestRegistry,
+  options: {
+    directory: string;
+    packageSpec: string;
+    cacheDir: string;
+  },
+): Promise<InstalledFromTestRegistry> {
+  await mkdir(options.directory, { recursive: true });
+  const registryUrl = `http://127.0.0.1:${registry.port}/`;
+  const npmrc = join(options.directory, ".npmrc");
+  await writeFile(
+    npmrc,
+    `registry=${registryUrl}\n${PACKAGE_SCOPE}:registry=${registryUrl}\n`,
+  );
+  await writeFile(
+    join(options.directory, "package.json"),
+    JSON.stringify({ private: true, type: "module" }),
+  );
+  const env = {
+    NPM_CONFIG_REGISTRY: registryUrl,
+    NPM_CONFIG_USERCONFIG: npmrc,
+    NPM_CONFIG_CACHE: options.cacheDir,
+  };
+  await command(
+    "npm",
+    [
+      "install",
+      "--ignore-scripts",
+      "--no-audit",
+      "--no-fund",
+      options.packageSpec,
+    ],
+    { cwd: options.directory, env },
+  );
+  return { npmrc, registryUrl, env };
+}
+
+/**
+ * Configures a Deno workspace directory with a scoped `.npmrc` pointing at the
+ * loopback test registry.
+ */
+export async function configureDenoTestRegistry(
+  registry: TestRegistry,
+  directory: string,
+): Promise<void> {
+  await mkdir(directory, { recursive: true });
+  // Deno discovers local .npmrc files relative to a workspace manifest.
+  await writeFile(join(directory, "deno.json"), "{}\n");
+  await writeFile(
+    join(directory, ".npmrc"),
+    `${PACKAGE_SCOPE}:registry=http://127.0.0.1:${registry.port}/\n`,
+  );
 }

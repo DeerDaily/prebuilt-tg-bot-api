@@ -10,13 +10,51 @@ export interface CommandOptions {
   env?: Record<string, string | undefined>;
 }
 
-export function isMain(url: string): boolean {
+export interface RunCommandOptions extends CommandOptions {
+  streamStderr?: boolean;
+}
+
+export interface CommandResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+export function isMain(meta: { url: string; main?: unknown }): boolean {
+  if (typeof meta.main === "boolean") return meta.main;
   if (!process.argv[1]) return false;
   try {
-    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(url));
+    return (
+      realpathSync(process.argv[1]) === realpathSync(fileURLToPath(meta.url))
+    );
   } catch {
     return false;
   }
+}
+
+export function mergeEnv(
+  overrides: Record<string, string | undefined>,
+  base: NodeJS.ProcessEnv = process.env,
+  caseInsensitive = process.platform === "win32",
+): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(base)) {
+    if (value !== undefined) env[key] = value;
+  }
+  for (const [key, value] of Object.entries(overrides)) {
+    if (caseInsensitive) {
+      const upper = key.toUpperCase();
+      for (const existing of Object.keys(env)) {
+        if (existing.toUpperCase() === upper) delete env[existing];
+      }
+    } else {
+      delete env[key];
+    }
+    // Preserve explicit undefined overrides so Node omits the key from the
+    // child process while also suppressing auto-propagated vars like NODE_V8_COVERAGE.
+    env[key] = value;
+  }
+  return env;
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -31,12 +69,13 @@ async function exists(path: string): Promise<boolean> {
 function runOutput(
   executable: string,
   argv: string[],
-  options: CommandOptions = {},
-): Promise<{ code: number; stdout: string; stderr: string }> {
+  options: RunCommandOptions = {},
+): Promise<CommandResult> {
+  const streamStderr = options.streamStderr ?? true;
   return new Promise((resolvePromise, reject) => {
     const child = spawn(executable, argv, {
       cwd: options.cwd,
-      env: options.env ? { ...process.env, ...options.env } : process.env,
+      env: options.env ? mergeEnv(options.env) : process.env,
       shell: false,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -47,7 +86,7 @@ function runOutput(
     child.stdout.on("data", (chunk: string) => (stdout += chunk));
     child.stderr.on("data", (chunk: string) => {
       stderr += chunk;
-      process.stderr.write(chunk);
+      if (streamStderr) process.stderr.write(chunk);
     });
     child.once("error", reject);
     child.once("close", (code, signal) => {
@@ -111,13 +150,27 @@ async function invocation(
   return { executable: program, argv: args };
 }
 
+export async function runCommand(
+  program: string,
+  args: string[],
+  options: RunCommandOptions = {},
+): Promise<CommandResult> {
+  const { executable, argv } = await invocation(program, args, options.cwd);
+  return await runOutput(executable, argv, {
+    ...options,
+    streamStderr: options.streamStderr ?? false,
+  });
+}
+
 export async function command(
   program: string,
   args: string[],
   options: CommandOptions = {},
 ): Promise<string> {
-  const { executable, argv } = await invocation(program, args, options.cwd);
-  const result = await runOutput(executable, argv, options);
+  const result = await runCommand(program, args, {
+    ...options,
+    streamStderr: true,
+  });
   if (result.code !== 0) {
     const output = [result.stdout, result.stderr].filter(Boolean).join("\n");
     throw new Error(

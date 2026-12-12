@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import process from "node:process";
 import { gzipSync } from "node:zlib";
+import { command } from "./command.ts";
 import { TARGETS } from "./targets.ts";
 import { binaryVersionPattern } from "./versions.ts";
 
 export const repository = "DeerDaily/prebuilt-tg-bot-api";
 export const registry = "https://registry.npmjs.org";
+export const STAGE_SUMMARY_PATH = "dist/stage-summary.md";
+export const PACKAGES_DIR = "dist/packages";
 
 export interface StagedPackage {
   name: string;
@@ -326,6 +331,63 @@ export function formatStageSummary(options: {
     );
   }
   return lines.join("\n");
+}
+
+export async function writeStageSummary(
+  options: Parameters<typeof formatStageSummary>[0],
+  path = STAGE_SUMMARY_PATH,
+): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, formatStageSummary(options), "utf8");
+}
+
+export function createSummaryWriter(
+  options: { title: string; commit: string; dryRun: boolean },
+  path = STAGE_SUMMARY_PATH,
+): (outcomes: StageOutcome[], notes?: string[]) => Promise<void> {
+  return (outcomes, notes = []) =>
+    writeStageSummary({ ...options, outcomes, notes }, path);
+}
+
+export function tarballPath(
+  pkg: Pick<StagedPackage, "filename">,
+  packagesDir = PACKAGES_DIR,
+): string {
+  return join(packagesDir, pkg.filename);
+}
+
+export function readStagedTarball(
+  pkg: Pick<StagedPackage, "filename">,
+  packagesDir = PACKAGES_DIR,
+): Promise<Uint8Array> {
+  return readFile(tarballPath(pkg, packagesDir));
+}
+
+export function stagePublishArgs(
+  pkg: Pick<StagedPackage, "filename" | "tag">,
+  packagesDir = PACKAGES_DIR,
+): string[] {
+  return [
+    "stage",
+    "publish",
+    tarballPath(pkg, packagesDir),
+    "--registry",
+    registry,
+    "--access",
+    "public",
+    "--provenance",
+    "--ignore-scripts",
+    "--tag",
+    pkg.tag,
+    "--json",
+  ];
+}
+
+export function stageTarball(
+  pkg: Pick<StagedPackage, "filename" | "tag">,
+  packagesDir = PACKAGES_DIR,
+): Promise<string> {
+  return command("npm", stagePublishArgs(pkg, packagesDir));
 }
 
 export function planDraftRelease(

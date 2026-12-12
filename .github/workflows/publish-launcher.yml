@@ -4,6 +4,9 @@ on:
     branches: [main]
     paths:
       - packages/launcher/**
+      - scripts/build-npm.ts
+      - tsconfig.build.json
+      - tsconfig.json
   workflow_dispatch:
     inputs:
       dry_run:

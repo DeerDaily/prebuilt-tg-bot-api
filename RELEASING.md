@@ -153,7 +153,8 @@ Maintainer approval steps:
 `publish-launcher.yml` runs on `ubuntu-24.04` only (zero Blacksmith usage) and
 is guarded with `if: github.ref == 'refs/heads/main'`:
 
-- **Automatic trigger:** pushing to `main` touching `packages/launcher/**`.
+- **Automatic trigger:** pushing to `main` touching `packages/launcher/**`,
+  `scripts/build-npm.ts`, `tsconfig.build.json`, or `tsconfig.json`.
 - **Manual trigger:** `workflow_dispatch` on `main`, with an optional
   `dry_run` boolean (default `false`).
 

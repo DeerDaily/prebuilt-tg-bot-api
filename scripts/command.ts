@@ -172,9 +172,14 @@ export async function command(
     streamStderr: true,
   });
   if (result.code !== 0) {
-    const output = [result.stdout, result.stderr].filter(Boolean).join("\n");
+    const label = args[0] ? `${program} ${args[0]}` : program;
+    const output = [result.stdout.trim(), result.stderr.trim()]
+      .filter(Boolean)
+      .join("\n");
     throw new Error(
-      `${program} ${args[0] ?? ""} failed (${result.code}): ${output}`,
+      output
+        ? `${label} failed (${result.code}): ${output}`
+        : `${label} failed (${result.code})`,
     );
   }
   return result.stdout;

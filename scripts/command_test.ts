@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -187,5 +187,95 @@ test("mergeEnv and runCommand capture output, return non-zero codes, and handle 
   } finally {
     if (previous === undefined) delete process.env.BOT_API_COMMAND_TEST_REMOVE;
     else process.env.BOT_API_COMMAND_TEST_REMOVE = previous;
+  }
+});
+
+test("command returns exact stdout on success, formats non-zero exit errors cleanly, and forwards cwd/env", async () => {
+  const root = await mkdtemp(join(tmpdir(), "bot-api-command-test-"));
+  const previous = process.env.BOT_API_COMMAND_UNSET_ME;
+  process.env.BOT_API_COMMAND_UNSET_ME = "present";
+  try {
+    const exactStdout = await command(process.execPath, [
+      "-e",
+      'process.stdout.write("  leading\\nline two\\n"); console.error("diagnostic-only");',
+    ]);
+    assert.equal(exactStdout, "  leading\nline two\n");
+
+    const stdout = await command(
+      process.execPath,
+      [
+        "-e",
+        'console.log(JSON.stringify({ cwd: process.cwd(), kept: process.env.BOT_API_COMMAND_KEEP, unset: "BOT_API_COMMAND_UNSET_ME" in process.env }));',
+      ],
+      {
+        cwd: root,
+        env: {
+          BOT_API_COMMAND_KEEP: "yes",
+          BOT_API_COMMAND_UNSET_ME: undefined,
+        },
+      },
+    );
+    const parsed = JSON.parse(stdout) as {
+      cwd: string;
+      kept: string;
+      unset: boolean;
+    };
+    assert.equal(parsed.kept, "yes");
+    assert.equal(parsed.unset, false);
+    // macOS/Windows temp directories may resolve through symlinks or short names.
+    assert.ok(parsed.cwd.toLowerCase().endsWith(basename(root).toLowerCase()));
+
+    const prefix = `${process.execPath} -e failed (5)`;
+    await assert.rejects(
+      () =>
+        command(process.execPath, [
+          "-e",
+          'console.log("out-line"); console.error("err-line"); process.exitCode = 5;',
+        ]),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.equal(error.message, `${prefix}: out-line\nerr-line`);
+        return true;
+      },
+    );
+
+    await assert.rejects(
+      () =>
+        command(process.execPath, [
+          "-e",
+          'console.error("stderr-only"); process.exitCode = 5;',
+        ]),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.equal(error.message, `${prefix}: stderr-only`);
+        return true;
+      },
+    );
+
+    await assert.rejects(
+      () =>
+        command(process.execPath, [
+          "-e",
+          'console.log("stdout-only"); process.exitCode = 5;',
+        ]),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.equal(error.message, `${prefix}: stdout-only`);
+        return true;
+      },
+    );
+
+    await assert.rejects(
+      () => command(process.execPath, ["-e", "process.exitCode = 5;"]),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.equal(error.message, prefix);
+        return true;
+      },
+    );
+  } finally {
+    if (previous === undefined) delete process.env.BOT_API_COMMAND_UNSET_ME;
+    else process.env.BOT_API_COMMAND_UNSET_ME = previous;
+    await rm(root, { recursive: true, force: true });
   }
 });

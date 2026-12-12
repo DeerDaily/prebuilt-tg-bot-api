@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { command } from "./command.ts";
 import {
+  assertMainReleaseContext,
   binaryPackageNames,
   checkPinnedBinariesLive,
   createDeterministicTarGz,
@@ -573,5 +574,147 @@ test("writeStageSummary and createSummaryWriter create parent directories and wr
     );
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("assertMainReleaseContext enforces CI, repo, main ref, SHA, forbidden tokens, and OIDC boundaries", () => {
+  const commit = "a".repeat(40);
+  const validEnv = (): NodeJS.ProcessEnv => ({
+    CI: "true",
+    GITHUB_ACTIONS: "true",
+    GITHUB_REPOSITORY: "DeerDaily/prebuilt-tg-bot-api",
+    GITHUB_REF: "refs/heads/main",
+    GITHUB_SHA: commit,
+    ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.actions.githubusercontent.com",
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: "oidc-request-token",
+    GITHUB_SERVER_URL: "https://github.com",
+    GITHUB_RUN_ID: "12345",
+  });
+
+  assert.deepEqual(assertMainReleaseContext(false, validEnv()), {
+    commit,
+    runUrl:
+      "https://github.com/DeerDaily/prebuilt-tg-bot-api/actions/runs/12345",
+  });
+
+  // runUrl is omitted if either GITHUB_SERVER_URL or GITHUB_RUN_ID is missing.
+  assert.deepEqual(
+    assertMainReleaseContext(false, {
+      ...validEnv(),
+      GITHUB_SERVER_URL: undefined,
+    }),
+    { commit, runUrl: undefined },
+  );
+  assert.deepEqual(
+    assertMainReleaseContext(false, {
+      ...validEnv(),
+      GITHUB_RUN_ID: undefined,
+    }),
+    { commit, runUrl: undefined },
+  );
+
+  // Empty-string secret vars (how GitHub Actions expands unset secrets) are allowed.
+  for (const dryRun of [false, true]) {
+    assert.deepEqual(
+      assertMainReleaseContext(dryRun, {
+        ...validEnv(),
+        NPM_TOKEN: "",
+        NODE_AUTH_TOKEN: "",
+      }),
+      {
+        commit,
+        runUrl:
+          "https://github.com/DeerDaily/prebuilt-tg-bot-api/actions/runs/12345",
+      },
+    );
+  }
+
+  // Dry run relaxes only OIDC, never the CI/ref/repo/token/SHA security guards.
+  for (const oidcOverrides of [
+    { ACTIONS_ID_TOKEN_REQUEST_URL: undefined },
+    { ACTIONS_ID_TOKEN_REQUEST_URL: "" },
+    { ACTIONS_ID_TOKEN_REQUEST_TOKEN: undefined },
+    { ACTIONS_ID_TOKEN_REQUEST_TOKEN: "" },
+    {
+      ACTIONS_ID_TOKEN_REQUEST_URL: undefined,
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: undefined,
+    },
+  ]) {
+    assert.deepEqual(
+      assertMainReleaseContext(true, { ...validEnv(), ...oidcOverrides }),
+      {
+        commit,
+        runUrl:
+          "https://github.com/DeerDaily/prebuilt-tg-bot-api/actions/runs/12345",
+      },
+    );
+    assert.throws(
+      () =>
+        assertMainReleaseContext(false, { ...validEnv(), ...oidcOverrides }),
+      /GitHub OIDC/,
+    );
+  }
+
+  const rejectedGuards: Array<{
+    name: string;
+    overrides: NodeJS.ProcessEnv;
+    pattern: RegExp;
+  }> = [
+    { name: "missing CI", overrides: { CI: undefined }, pattern: /CI-only/ },
+    {
+      name: "missing GITHUB_ACTIONS",
+      overrides: { GITHUB_ACTIONS: "false" },
+      pattern: /GitHub Actions/,
+    },
+    {
+      name: "wrong GITHUB_REPOSITORY",
+      overrides: { GITHUB_REPOSITORY: "other/prebuilt-tg-bot-api" },
+      pattern: /restricted to DeerDaily\/prebuilt-tg-bot-api/,
+    },
+    {
+      name: "feature branch GITHUB_REF",
+      overrides: { GITHUB_REF: "refs/heads/feature" },
+      pattern: /refs\/heads\/main/,
+    },
+    {
+      name: "PR merge GITHUB_REF",
+      overrides: { GITHUB_REF: "refs/pull/42/merge" },
+      pattern: /refs\/heads\/main/,
+    },
+    {
+      name: "forbidden NPM_TOKEN",
+      overrides: { NPM_TOKEN: "npm_secret" },
+      pattern: /NPM_TOKEN must not be passed/,
+    },
+    {
+      name: "forbidden NODE_AUTH_TOKEN",
+      overrides: { NODE_AUTH_TOKEN: "npm_secret" },
+      pattern: /NODE_AUTH_TOKEN must not be passed/,
+    },
+    {
+      name: "missing GITHUB_SHA",
+      overrides: { GITHUB_SHA: undefined },
+      pattern: /40-character GITHUB_SHA/,
+    },
+    {
+      name: "short GITHUB_SHA",
+      overrides: { GITHUB_SHA: "a".repeat(39) },
+      pattern: /40-character GITHUB_SHA/,
+    },
+    {
+      name: "uppercase GITHUB_SHA",
+      overrides: { GITHUB_SHA: "A".repeat(40) },
+      pattern: /40-character GITHUB_SHA/,
+    },
+  ];
+
+  for (const { name, overrides, pattern } of rejectedGuards) {
+    for (const dryRun of [false, true]) {
+      assert.throws(
+        () => assertMainReleaseContext(dryRun, { ...validEnv(), ...overrides }),
+        pattern,
+        `Expected ${name} to fail with dryRun=${dryRun}`,
+      );
+    }
   }
 });

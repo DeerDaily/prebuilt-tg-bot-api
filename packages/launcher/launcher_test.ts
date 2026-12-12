@@ -12,7 +12,7 @@ import {
   type Server as NetServer,
   type Socket,
 } from "node:net";
-import { tmpdir } from "node:os";
+import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
@@ -29,7 +29,7 @@ import {
   unusedPort,
 } from "../../scripts/test-helpers.ts";
 import { argumentsFor, createServer, readinessHost } from "./src/api.ts";
-import { spawnServer } from "./src/process.ts";
+import { type RunningProcess, spawnServer } from "./src/process.ts";
 import { TARGETS, targetById, targetFor } from "./src/targets.ts";
 
 const fixture = fileURLToPath(new URL("./fixtures/server.ts", import.meta.url));
@@ -707,12 +707,56 @@ test("stop escalates when SIGTERM is ignored", {
   skip: process.platform === "win32",
   timeout: 5_000,
 }, async (t) => {
-  const server = await mockServer(["--ignore-term"]);
-  t.after(() => killQuietly(server.pid));
+  const tempDir = fs.mkdtempSync(join(tmpdir(), "bot-api-ignore-term-"));
+  const termFile = join(tempDir, "term.log");
+  const port = await unusedPort();
+  let running!: RunningProcess;
+  const server = withRuntime(() =>
+    createServer(
+      {
+        apiId: 123,
+        apiHash: "test",
+        port,
+        args: ["--ignore-term", "--term-file", termFile],
+        readyTimeoutMs: 2000,
+        stopTimeoutMs: 300,
+      },
+      (flags) => {
+        running = spawnServer([fixture, ...flags]);
+        return running;
+      },
+    ),
+  );
+  t.after(() => {
+    killQuietly(server.pid);
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+  let stopped = false;
   try {
     await server.ready();
-  } finally {
+    const pid = server.pid;
+    assert.ok(pid !== undefined && pid > 0);
+    const stopStarted = performance.now();
     await server.stop();
+    stopped = true;
+    const elapsed = performance.now() - stopStarted;
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    assert.equal(
+      fs.readFileSync(termFile, "utf8"),
+      "SIGTERM\n",
+      "Expected SIGTERM to be delivered exactly once before SIGKILL escalation",
+    );
+    assert.ok(
+      elapsed >= 250,
+      `Expected stop() to wait for grace period before SIGKILL (${elapsed}ms)`,
+    );
+    assert.equal(
+      await running.exited,
+      128 + constants.signals.SIGKILL,
+      "Expected child to be terminated by SIGKILL",
+    );
+  } finally {
+    if (!stopped) await server.stop();
   }
 });
 
@@ -730,7 +774,7 @@ test("spawn errors reject instead of hanging", async () => {
   }
 });
 
-for (const signal of ["SIGINT", "SIGTERM"] as const) {
+for (const signal of ["SIGINT", "SIGTERM", "SIGQUIT"] as const) {
   test(`CLI forwards ${signal} and preserves child exit`, {
     skip: process.platform === "win32",
   }, async () => {
@@ -757,6 +801,69 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     }
   });
 }
+
+test("CLI forwards non-quit signals while keeping the server running", {
+  skip: process.platform === "win32",
+}, async () => {
+  const nonQuitSignals = ["SIGHUP", "SIGUSR1", "SIGUSR2"] as const;
+  const script = [
+    "const counts = { SIGHUP: 0, SIGUSR1: 0, SIGUSR2: 0 };",
+    'for (const signal of ["SIGHUP", "SIGUSR1", "SIGUSR2"]) {',
+    "  process.on(signal, () => {",
+    "    counts[signal]++;",
+    '    console.log(signal + " " + counts[signal]);',
+    "  });",
+    "}",
+    'process.on("SIGTERM", () => {',
+    "  const ok = Object.values(counts).every((count) => count === 1);",
+    "  process.exit(ok ? 42 : 99);",
+    "});",
+    'console.log("ready " + process.pid);',
+    "setTimeout(() => process.exit(77), 5000);",
+  ].join("\n");
+  const child = spawn(
+    process.execPath,
+    ["packages/launcher/cli.ts", "-e", script],
+    {
+      cwd: root,
+      env: { ...process.env, TELEGRAM_BOT_API_BINARY: process.execPath },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  const status = childStatus(child);
+  const output = lineReader(child.stdout);
+  let serverPid: number | undefined;
+  const stderrDone = new Promise<string>((resolve) => {
+    let text = "";
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => {
+      text += chunk;
+    });
+    child.stderr.once("end", () => resolve(text));
+    child.stderr.once("close", () => resolve(text));
+  });
+  try {
+    serverPid = parseReadyPid(await output.next());
+    for (const signal of nonQuitSignals) {
+      child.kill(signal);
+      assert.equal(await output.next(), `${signal} 1`);
+    }
+    child.kill("SIGTERM");
+    assert.equal((await statusWithin(status)).code, 42);
+    const stderr = await stderrDone;
+    assert.doesNotMatch(
+      stderr,
+      /Debugger listening/,
+      `SIGUSR1 must not trigger the Node inspector (stderr: ${JSON.stringify(stderr)})`,
+    );
+  } finally {
+    output.cancel();
+    child.stderr.destroy();
+    killQuietly(child.pid);
+    killQuietly(serverPid);
+    await status;
+  }
+});
 
 test("terminal Ctrl+C reaches the server exactly once", {
   skip: process.platform === "win32",

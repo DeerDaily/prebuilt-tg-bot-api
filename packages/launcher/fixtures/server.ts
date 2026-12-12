@@ -1,8 +1,11 @@
+import { appendFileSync } from "node:fs";
 import { createServer } from "node:http";
 import process from "node:process";
 
 const args = process.argv.slice(2);
 const port = Number(args[args.indexOf("--http-port") + 1]);
+const termFileIndex = args.indexOf("--term-file");
+const termFile = termFileIndex >= 0 ? args[termFileIndex + 1] : undefined;
 if (args.includes("--exit-early")) process.exit(23);
 if (args.includes("--never-listen")) {
   setInterval(() => {}, 1000);
@@ -20,6 +23,7 @@ if (args.includes("--never-listen")) {
     let termCount = 0;
     process.on("SIGTERM", () => {
       termCount++;
+      if (termFile) appendFileSync(termFile, "SIGTERM\n");
       if (args.includes("--report-term")) console.log("SIGTERM received");
       if (args.includes("--slow-term")) {
         if (termCount > 1) process.exit(99);

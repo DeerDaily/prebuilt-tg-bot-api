@@ -8,6 +8,14 @@ import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import {
+  childStatus,
+  killProcessGroupQuietly,
+  killQuietly,
+  lineReader,
+  parseReadyPid,
+  statusWithin,
+} from "./test-helpers.ts";
 
 const modUrl = new URL("../dist/npm-launcher/mod.js", import.meta.url).href;
 const mod = /** @type {typeof import("../packages/launcher/mod.ts")} */ (
@@ -75,44 +83,43 @@ test("Node CLI preserves argv, stdout, stderr, environment and exit code", {
 test("Node CLI delivers terminal Ctrl+C to the server once", {
   skip: process.platform === "win32",
   timeout: 10_000,
-}, async () => {
+}, async (t) => {
   // A terminal signals its whole foreground process group; model that group.
   const child = launch(
     [
       "-e",
-      'let signals=0;process.on("SIGINT",()=>{signals++;if(signals===1)setTimeout(()=>{console.log("signals "+signals);process.exit(signals===1?0:99)},100)});console.log(process.pid);setInterval(()=>{},1000)',
+      'let signals=0;process.on("SIGINT",()=>{signals++;if(signals===1)setTimeout(()=>{console.log("signals "+signals);process.exit(signals===1?0:99)},100)});console.log("ready "+process.pid);setInterval(()=>{},1000)',
     ],
     { detached: true },
   );
   /** @type {number | undefined} */
   let server;
-  let output = "";
-  child.stdout.on("data", (chunk) => (output += chunk));
+  const output = lineReader(child.stdout);
   const childPid = child.pid;
   assert.ok(childPid !== undefined);
+  const status = childStatus(child);
+  t.after(() => {
+    output.cancel();
+    killProcessGroupQuietly(childPid);
+    killQuietly(server);
+  });
   try {
-    server = Number(String((await once(child.stdout, "data"))[0]).trim());
+    server = parseReadyPid(await output.next());
     const group = execFileSync("ps", ["-o", "pgid=", "-p", String(server)]);
     assert.notEqual(Number(String(group).trim()), childPid);
     process.kill(-childPid, "SIGINT");
-    assert.equal((await once(child, "close"))[0], 0);
-    assert.match(output, /\nsignals 1\n$/);
+    assert.equal(await output.next(), "signals 1");
+    assert.equal((await statusWithin(status)).code, 0);
   } finally {
+    output.cancel();
     // Let the launcher relay a quit signal if its child PID was never reported.
     if (!server && child.exitCode === null) {
-      child.kill("SIGTERM");
-      await Promise.race([
-        once(child, "close"),
-        new Promise((resolve) => setTimeout(resolve, 300)),
-      ]);
+      killQuietly(childPid, "SIGTERM");
+      await statusWithin(status, 300).catch(() => {});
     }
-    for (const pid of [-childPid, server]) {
-      try {
-        if (pid) process.kill(pid, "SIGKILL");
-      } catch {
-        /* Already exited. */
-      }
-    }
+    killProcessGroupQuietly(childPid);
+    killQuietly(server);
+    await statusWithin(status, 500).catch(() => {});
   }
 });
 
@@ -127,11 +134,17 @@ test("Node public entrypoint exports only startBotApiServer", async () => {
 test("Node API readiness and forced shutdown", {
   skip: process.platform === "win32",
   timeout: 10_000,
-}, async () => {
+}, async (t) => {
   const port = await unusedPort();
   const tempDir = await mkdtemp(join(tmpdir(), "bot-api-node-test-"));
   const fixture = join(tempDir, "server.mjs");
   const wrapper = join(tempDir, "fake-bot-api");
+  /** @type {import("../packages/launcher/mod.ts").BotApiServer | undefined} */
+  let server;
+  t.after(async () => {
+    killQuietly(server?.pid);
+    await rm(tempDir, { recursive: true, force: true });
+  });
   try {
     await writeFile(
       fixture,
@@ -158,8 +171,6 @@ test("Node API readiness and forced shutdown", {
 
     const previous = process.env.TELEGRAM_BOT_API_BINARY;
     process.env.TELEGRAM_BOT_API_BINARY = wrapper;
-    /** @type {import("../packages/launcher/mod.ts").BotApiServer} */
-    let server;
     try {
       server = startBotApiServer({
         apiId: 123,

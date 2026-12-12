@@ -13,11 +13,11 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import type { PackedPackage } from "./assemble.ts";
 import { buildLauncher } from "./build-npm.ts";
+import { expectedOptionalDependencies } from "./check-versions.ts";
 import { command } from "./command.ts";
-import { testRegistry } from "./registry.ts";
+import { installFromTestRegistry, testRegistry } from "./registry.ts";
 import {
   LAUNCHER_PACKAGE,
-  PACKAGE_SCOPE,
   TARGETS,
   type Target,
   targetById,
@@ -76,9 +76,7 @@ try {
   );
   assert.deepEqual(
     launcherManifest.optionalDependencies,
-    Object.fromEntries(
-      TARGETS.map((target) => [target.packageName, pin.version]),
-    ),
+    expectedOptionalDependencies(pin.version),
     "Built npm launcher optionalDependencies must match the supported targets and upstream.json version",
   );
   const launcherInfo = JSON.parse(
@@ -102,37 +100,12 @@ try {
     downloaded.add(name),
   );
   try {
-    const url = `http://127.0.0.1:${registry.port}/`;
     const consumer = join(temporary, "consumer");
-    const npmrc = join(consumer, ".npmrc");
-    await mkdir(consumer);
-    await writeFile(
-      npmrc,
-      `registry=${url}\n${PACKAGE_SCOPE}:registry=${url}\n`,
-    );
-    await writeFile(
-      join(consumer, "package.json"),
-      JSON.stringify({ private: true, type: "module" }),
-    );
-    const npmEnv = {
-      NPM_CONFIG_REGISTRY: url,
-      NPM_CONFIG_USERCONFIG: npmrc,
-      NPM_CONFIG_CACHE: join(temporary, "npm-cache"),
-    };
-    await command(
-      "npm",
-      [
-        "install",
-        "--ignore-scripts",
-        "--no-audit",
-        "--no-fund",
-        `${LAUNCHER_PACKAGE}@${launcherManifest.version}`,
-      ],
-      {
-        cwd: consumer,
-        env: npmEnv,
-      },
-    );
+    const { env: npmEnv } = await installFromTestRegistry(registry, {
+      directory: consumer,
+      packageSpec: `${LAUNCHER_PACKAGE}@${launcherManifest.version}`,
+      cacheDir: join(temporary, "npm-cache"),
+    });
     let hostTarget: Target | undefined;
     try {
       hostTarget = targetFor(process.platform, process.arch);

@@ -14,7 +14,7 @@ import process from "node:process";
 import { buildLauncher } from "./build-npm.ts";
 import { checkVersions } from "./check-versions.ts";
 import { command, isMain } from "./command.ts";
-import { createDeterministicTarGz } from "./release.ts";
+import { createDeterministicTarGz, PACKAGES_DIR } from "./release.ts";
 import { TARGETS } from "./targets.ts";
 
 export interface PackedPackage {
@@ -31,7 +31,7 @@ export async function assemble(
 ): Promise<void> {
   const { includeLauncher = true, root = "." } = options;
   await checkVersions(root);
-  const packagesDir = join(root, "dist/packages");
+  const packagesDir = join(root, PACKAGES_DIR);
   const releaseDir = join(root, "dist/release");
   const licensesDir = join(root, "licenses");
   await rm(releaseDir, { recursive: true, force: true });
@@ -134,4 +134,4 @@ export async function assemble(
     `${JSON.stringify(packed, null, 2)}\n`,
   );
 }
-if (isMain(import.meta.url)) await assemble();
+if (isMain(import.meta)) await assemble();

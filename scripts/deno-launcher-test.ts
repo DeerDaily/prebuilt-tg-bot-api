@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { type ChildProcess, execFile, spawn } from "node:child_process";
-import { once } from "node:events";
+import { spawn } from "node:child_process";
 import {
   chmod,
   copyFile,
@@ -10,173 +9,26 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import process from "node:process";
-import type { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import type { PackedPackage } from "./assemble.ts";
 import { command } from "./command.ts";
-import { testRegistry } from "./registry.ts";
+import { configureDenoTestRegistry, testRegistry } from "./registry.ts";
+import { LAUNCHER_PACKAGE, TARGETS, targetById, targetFor } from "./targets.ts";
 import {
-  LAUNCHER_PACKAGE,
-  PACKAGE_SCOPE,
-  TARGETS,
-  targetById,
-  targetFor,
-} from "./targets.ts";
-
-interface ProcessResult {
-  code: number;
-  stdout: string;
-  stderr: string;
-}
-
-function runDeno(
-  args: string[],
-  options: {
-    cwd: string;
-    denoDir: string;
-    binaryOverride?: string;
-    extraEnv?: Record<string, string>;
-  },
-): Promise<ProcessResult> {
-  return new Promise((resolvePromise, reject) => {
-    const env: Record<string, string> = {};
-    for (const [key, value] of Object.entries(process.env)) {
-      if (value !== undefined) env[key] = value;
-    }
-    env.DENO_DIR = options.denoDir;
-    if (options.binaryOverride !== undefined) {
-      env.TELEGRAM_BOT_API_BINARY = options.binaryOverride;
-    } else {
-      delete env.TELEGRAM_BOT_API_BINARY;
-    }
-    if (options.extraEnv) Object.assign(env, options.extraEnv);
-    const child = spawn("deno", args, {
-      cwd: options.cwd,
-      env,
-      shell: false,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => (stdout += chunk));
-    child.stderr.on("data", (chunk: string) => (stderr += chunk));
-    child.once("error", reject);
-    child.once("close", (code, signal) => {
-      resolvePromise({ code: code ?? (signal ? 1 : 0), stdout, stderr });
-    });
-  });
-}
-
-async function unusedPort(): Promise<number> {
-  const listener = createNetServer();
-  listener.listen(0, "127.0.0.1");
-  await once(listener, "listening");
-  const address = listener.address();
-  if (!address || typeof address === "string") {
-    throw new Error("Expected TCP address");
-  }
-  const { port } = address;
-  await new Promise<void>((resolvePromise, reject) =>
-    listener.close((error) => (error ? reject(error) : resolvePromise())),
-  );
-  return port;
-}
-
-function lineReader(stream: Readable) {
-  let buffer = "";
-  let ended = false;
-  let streamError: unknown;
-  const waiters: Array<() => void> = [];
-  const wake = () => {
-    while (waiters.length) waiters.shift()?.();
-  };
-  stream.setEncoding("utf8");
-  stream.on("data", (chunk: string) => {
-    buffer += chunk;
-    wake();
-  });
-  stream.on("end", () => {
-    ended = true;
-    wake();
-  });
-  stream.on("error", (error) => {
-    streamError = error;
-    wake();
-  });
-  return {
-    async next(timeoutMs = 5_000): Promise<string> {
-      const deadline = performance.now() + timeoutMs;
-      while (!buffer.includes("\n")) {
-        if (streamError) throw streamError;
-        if (ended) throw new Error("output ended");
-        const remaining = deadline - performance.now();
-        if (remaining <= 0) throw new Error(`no output within ${timeoutMs}ms`);
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        await new Promise<void>((resolvePromise, reject) => {
-          const onWake = () => {
-            clearTimeout(timer);
-            resolvePromise();
-          };
-          waiters.push(onWake);
-          timer = setTimeout(() => {
-            const index = waiters.indexOf(onWake);
-            if (index >= 0) waiters.splice(index, 1);
-            reject(new Error(`no output within ${timeoutMs}ms`));
-          }, remaining);
-        });
-      }
-      const index = buffer.indexOf("\n");
-      const line = buffer.slice(0, index).replace(/\r$/, "");
-      buffer = buffer.slice(index + 1);
-      return line;
-    },
-    cancel(): void {
-      stream.destroy();
-    },
-  };
-}
-
-function childStatus(
-  child: ChildProcess,
-): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
-  if (child.exitCode !== null || child.signalCode !== null) {
-    return Promise.resolve({
-      code: child.exitCode,
-      signal: child.signalCode,
-    });
-  }
-  return new Promise((resolvePromise, reject) => {
-    child.once("error", reject);
-    child.once("exit", (code, signal) => resolvePromise({ code, signal }));
-  });
-}
-
-function processGroup(pid: number): Promise<number> {
-  return new Promise((resolvePromise, reject) => {
-    execFile("ps", ["-o", "pgid=", "-p", String(pid)], (error, stdout) => {
-      if (error) reject(error);
-      else resolvePromise(Number(stdout.trim()));
-    });
-  });
-}
-
-function killQuietly(
-  pid: number | undefined,
-  signal: NodeJS.Signals = "SIGKILL",
-): void {
-  if (pid === undefined) return;
-  try {
-    process.kill(pid, signal);
-  } catch {
-    /* Already exited. */
-  }
-}
+  childStatus,
+  denoEnv,
+  killProcessGroupQuietly,
+  killQuietly,
+  lineReader,
+  parseReadyPid,
+  processGroup,
+  runDeno,
+  statusWithin,
+  unusedPort,
+} from "./test-helpers.ts";
 
 function shQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
@@ -423,12 +275,10 @@ try {
       "packages/launcher/fixtures/upstream_signals.ts",
     );
     for (const signal of ["SIGINT", "SIGTERM"] as const) {
-      const env: Record<string, string> = {};
-      for (const [key, value] of Object.entries(process.env)) {
-        if (value !== undefined) env[key] = value;
-      }
-      env.DENO_DIR = denoDirFixture;
-      env.TELEGRAM_BOT_API_BINARY = process.execPath;
+      const env = denoEnv({
+        denoDir: denoDirFixture,
+        binaryOverride: process.execPath,
+      });
       const launcher = spawn(
         "deno",
         [
@@ -451,8 +301,7 @@ try {
       const output = lineReader(launcher.stdout);
       let serverPid: number | undefined;
       try {
-        serverPid = Number((await output.next()).replace("ready ", ""));
-        assert.ok(serverPid > 0, `Expected server PID, got ${serverPid}`);
+        serverPid = parseReadyPid(await output.next());
         assert.notEqual(
           await processGroup(serverPid),
           launcher.pid,
@@ -462,16 +311,11 @@ try {
         assert.ok(launcher.pid);
         process.kill(-launcher.pid, signal);
         assert.equal(await output.next(), `graceful ${signal}`);
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const exitStatus = await Promise.race([
+        const exitStatus = await statusWithin(
           statusPromise,
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(
-              () => reject(new Error(`Deno CLI still running after ${signal}`)),
-              5_000,
-            );
-          }),
-        ]).finally(() => clearTimeout(timer));
+          5_000,
+          `Deno CLI still running after ${signal}`,
+        );
         const waitMs = performance.now() - signaledAt;
         assert.ok(
           waitMs >= 100,
@@ -488,7 +332,7 @@ try {
           `Expected child exit code 0 after ${signal}, got ${exitStatus.code}`,
         );
       } finally {
-        if (launcher.pid !== undefined) killQuietly(-launcher.pid);
+        killProcessGroupQuietly(launcher.pid);
         killQuietly(serverPid);
         output.cancel();
         await statusPromise;
@@ -568,13 +412,7 @@ try {
   try {
     const consumer = join(root, "consumer");
     const denoDir = join(root, "deno-dir-npm");
-    await mkdir(consumer);
-    // Deno discovers local .npmrc files relative to a workspace manifest.
-    await writeFile(join(consumer, "deno.json"), "{}\n");
-    await writeFile(
-      join(consumer, ".npmrc"),
-      `${PACKAGE_SCOPE}:registry=http://127.0.0.1:${registry.port}/\n`,
-    );
+    await configureDenoTestRegistry(registry, consumer);
 
     // Documented CLI command with TELEGRAM_BOT_API_BINARY unset and --no-prompt.
     const npmCli = await runDeno(

@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
-import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
-import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -10,36 +8,7 @@ import {
   startBotApiServer,
 } from "../packages/launcher/mod.ts";
 import { isMain } from "./command.ts";
-
-function listening(port: number): Promise<boolean> {
-  return new Promise((resolve, reject) => {
-    const socket = createConnection({ host: "127.0.0.1", port });
-    socket.once("connect", () => {
-      socket.destroy();
-      resolve(true);
-    });
-    socket.once("error", (error: NodeJS.ErrnoException) => {
-      socket.destroy();
-      if (error.code === "ECONNREFUSED") resolve(false);
-      else reject(error);
-    });
-  });
-}
-
-async function unusedPort(): Promise<number> {
-  const listener = createServer();
-  listener.listen(0, "127.0.0.1");
-  await once(listener, "listening");
-  const address = listener.address();
-  if (!address || typeof address === "string") {
-    throw new Error("Expected TCP address");
-  }
-  const { port } = address;
-  await new Promise<void>((resolve, reject) =>
-    listener.close((error) => (error ? reject(error) : resolve())),
-  );
-  return port;
-}
+import { listening, unusedPort } from "./test-helpers.ts";
 
 /** Injectable only to exercise CI smoke failures with JavaScript fixtures. */
 export async function httpSmokeAttempt(
@@ -107,7 +76,7 @@ export async function httpSmokeAttempt(
   }
 }
 
-if (isMain(import.meta.url)) {
+if (isMain(import.meta)) {
   const errors: unknown[] = [];
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {

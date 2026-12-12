@@ -5,14 +5,7 @@ import { createServer, type Server } from "node:http";
 import process from "node:process";
 import { test } from "node:test";
 import { httpSmokeAttempt } from "./http-smoke.ts";
-
-function closeServer(server: Server): Promise<void> {
-  const closed = new Promise<void>((resolve, reject) =>
-    server.close((error) => (error ? reject(error) : resolve())),
-  );
-  server.closeAllConnections();
-  return closed;
-}
+import { closeServer } from "./test-helpers.ts";
 
 test("HTTP smoke removes its temporary directory when spawning fails", async () => {
   let directory: string | undefined;

@@ -3,6 +3,57 @@ import assert from "node:assert/strict";
 export const binaryVersionPattern =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-build\.(0|[1-9]\d*))?$/;
 
+export const upstreamVersionPattern =
+  /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?$/;
+
+const MAX_VERSION_COMPONENT = BigInt(Number.MAX_SAFE_INTEGER);
+
+export interface ParsedUpstreamVersion {
+  base: [bigint, bigint, bigint];
+  canonical: string;
+}
+
+export function parseUpstreamVersion(
+  value: string,
+): ParsedUpstreamVersion | undefined {
+  const match = value.match(upstreamVersionPattern);
+  if (!match) return undefined;
+  const major = BigInt(match[1]);
+  const minor = BigInt(match[2]);
+  const patch = match[3] === undefined ? 0n : BigInt(match[3]);
+  if (
+    major > MAX_VERSION_COMPONENT ||
+    minor > MAX_VERSION_COMPONENT ||
+    patch > MAX_VERSION_COMPONENT
+  ) {
+    return undefined;
+  }
+  return {
+    base: [major, minor, patch],
+    canonical: `${major}.${minor}.${patch}`,
+  };
+}
+
+export function parseCmakeVersion(
+  cmake: string,
+): ParsedUpstreamVersion | undefined {
+  const match = cmake.match(/project\(TelegramBotApi VERSION ([^\s)]+)/);
+  return match ? parseUpstreamVersion(match[1]) : undefined;
+}
+
+export function compareBaseVersions(
+  left: readonly bigint[],
+  right: readonly bigint[],
+): number {
+  const length = Math.max(left.length, right.length);
+  for (let i = 0; i < length; i++) {
+    const a = left[i] ?? 0n;
+    const b = right[i] ?? 0n;
+    if (a !== b) return a < b ? -1 : 1;
+  }
+  return 0;
+}
+
 export function versionParts(version: string): {
   base: bigint[];
   build?: bigint;
@@ -12,23 +63,24 @@ export function versionParts(version: string): {
     match,
     "Expected canonical x.y.z or x.y.z-build.N (no leading zeroes)",
   );
-  return {
-    base: match.slice(1, 4).map(BigInt),
-    build: match[4] === undefined ? undefined : BigInt(match[4]),
-  };
+  const base = match.slice(1, 4).map(BigInt);
+  const build = match[4] === undefined ? undefined : BigInt(match[4]);
+  for (const component of build === undefined ? base : [...base, build]) {
+    assert.ok(
+      component <= MAX_VERSION_COMPONENT,
+      `Version component exceeds npm safe integer limit: ${version}`,
+    );
+  }
+  return { base, build };
 }
 
 /** Rebuild counters advance independently of SemVer prerelease precedence. */
 export function validateVersionAdvance(previous: string, next: string): void {
   const old = versionParts(previous),
     current = versionParts(next);
-  for (let i = 0; i < 3; i++) {
-    if (current.base[i] > old.base[i]) return;
-    assert.ok(
-      current.base[i] >= old.base[i],
-      "Cannot move to an older upstream version",
-    );
-  }
+  const order = compareBaseVersions(current.base, old.base);
+  if (order > 0) return;
+  assert.ok(order >= 0, "Cannot move to an older upstream version");
   assert.notEqual(next, previous, "An existing version cannot be changed");
   // A stable upstream release may be followed by -build.1; exact dependency
   // pins deliberately do not follow SemVer's stable-over-prerelease ordering.

@@ -5,7 +5,11 @@ import process from "node:process";
 import { checkVersions } from "./check-versions.ts";
 import { isMain } from "./command.ts";
 import { TARGETS } from "./targets.ts";
-import { validateVersionAdvance, versionParts } from "./versions.ts";
+import {
+  parseUpstreamVersion,
+  validateVersionAdvance,
+  versionParts,
+} from "./versions.ts";
 
 export function validatePin(
   ref: string,
@@ -19,15 +23,10 @@ export function validatePin(
   );
   const parsed = versionParts(version);
   if (tag !== null) {
-    assert.match(
-      tag,
-      /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?$/,
-      "Unexpected upstream release tag",
-    );
-    const parts = tag.replace(/^v/, "").split(".").map(BigInt);
-    if (parts.length === 2) parts.push(0n);
+    const parsedTag = parseUpstreamVersion(tag);
+    assert.ok(parsedTag, "Unexpected upstream release tag");
     assert.deepEqual(
-      parts,
+      parsedTag.base,
       parsed.base,
       "Upstream tag does not match the binary version",
     );
@@ -57,18 +56,8 @@ export async function bump(
   if (pin.ref === ref && pin.version === version && pin.tag === tag) return;
   validateVersionAdvance(pin.version, version);
   const launcher = await read("packages/launcher/package.json");
-  assert.equal(
-    Object.keys(launcher.optionalDependencies ?? {}).length,
-    TARGETS.length,
-    "Launcher package.json optionalDependencies must match the supported targets",
-  );
   for (const target of TARGETS) {
     const name = target.packageName;
-    assert.equal(
-      launcher.optionalDependencies?.[name],
-      pin.version,
-      `Launcher package.json does not contain the old ${name} pin`,
-    );
     const path = `packages/binaries/${target.id}/package.json`;
     const manifest = await read(path);
     manifest.version = version;
@@ -111,7 +100,7 @@ export async function bump(
   }
   console.log(`Pinned ${version} at ${ref}; launcher ${launcher.version}.`);
 }
-if (isMain(import.meta.url)) {
+if (isMain(import.meta)) {
   const [ref, version, tag] = process.argv.slice(2);
   await bump(ref, version, tag ?? null);
 }

@@ -6,7 +6,13 @@ import { test } from "node:test";
 import { bump, validatePin } from "./bump-upstream.ts";
 import { checkVersions } from "./check-versions.ts";
 import { TARGETS } from "./targets.ts";
-import { validateVersionAdvance, versionParts } from "./versions.ts";
+import {
+  compareBaseVersions,
+  parseCmakeVersion,
+  parseUpstreamVersion,
+  validateVersionAdvance,
+  versionParts,
+} from "./versions.ts";
 
 test("release metadata and launcher dependency pin stay in sync", () =>
   checkVersions());
@@ -38,6 +44,71 @@ test("version advancement rejects rollback while preserving release rebuilds", (
     ["10.3.0-build.2", "10.4.0"],
   ])
     validateVersionAdvance(old, next);
+});
+
+test("parseUpstreamVersion and parseCmakeVersion validate canonical npm-safe versions without throwing", () => {
+  assert.deepEqual(parseUpstreamVersion("v10.3"), {
+    base: [10n, 3n, 0n],
+    canonical: "10.3.0",
+  });
+  assert.deepEqual(parseUpstreamVersion("10.3.2"), {
+    base: [10n, 3n, 2n],
+    canonical: "10.3.2",
+  });
+  assert.deepEqual(parseUpstreamVersion("0.0.0"), {
+    base: [0n, 0n, 0n],
+    canonical: "0.0.0",
+  });
+  assert.deepEqual(parseUpstreamVersion("v9007199254740991.1"), {
+    base: [9007199254740991n, 1n, 0n],
+    canonical: "9007199254740991.1.0",
+  });
+  for (const invalid of [
+    "",
+    "latest",
+    "v10",
+    "v10.3.0-beta.1",
+    "10.4.0.1",
+    "v01.2",
+    "10.03.0",
+    "10.3.01",
+    "vv10.3",
+    "v9007199254740992.0",
+    "1.9007199254740992.0",
+  ]) {
+    assert.equal(parseUpstreamVersion(invalid), undefined);
+  }
+  assert.throws(() => versionParts("9007199254740992.0.0"), /safe integer/);
+  assert.throws(
+    () => versionParts("10.3.0-build.9007199254740992"),
+    /safe integer/,
+  );
+
+  assert.deepEqual(
+    parseCmakeVersion("project(TelegramBotApi VERSION 10.4.0 LANGUAGES CXX)\n"),
+    { base: [10n, 4n, 0n], canonical: "10.4.0" },
+  );
+  assert.deepEqual(
+    parseCmakeVersion("project(TelegramBotApi VERSION 10.4)\n"),
+    { base: [10n, 4n, 0n], canonical: "10.4.0" },
+  );
+  for (const unsupported of [
+    "project(TelegramBotApi VERSION 10.4.0.1 LANGUAGES CXX)",
+    "project(TelegramBotApi VERSION 10.4.0-beta.1 LANGUAGES CXX)",
+    "project(TelegramBotApi VERSION 10.04.0 LANGUAGES CXX)",
+    "project(OtherProject VERSION 10.4.0)",
+  ]) {
+    assert.equal(parseCmakeVersion(unsupported), undefined);
+  }
+
+  assert.equal(compareBaseVersions([10n, 3n, 0n], [10n, 3n, 0n]), 0);
+  assert.ok(compareBaseVersions([10n, 2n, 9n], [10n, 3n, 0n]) < 0);
+  assert.ok(
+    compareBaseVersions(
+      [9007199254740991n, 0n, 0n],
+      [9007199254740990n, 0n, 0n],
+    ) > 0,
+  );
 });
 
 const bumpFiles = [
@@ -101,6 +172,28 @@ test("a mismatched binary package name or launcher optional pin leaves every bum
   }
 });
 
+test("checkVersions rejects a mismatched optionalDependencies version pin or extra dependency", async () => {
+  for (const mutate of [
+    (launcher: { optionalDependencies: Record<string, string> }) => {
+      launcher.optionalDependencies[TARGETS[0].packageName] = "0.0.0";
+    },
+    (launcher: { optionalDependencies: Record<string, string> }) => {
+      launcher.optionalDependencies["@deerdaily/unexpected-extra"] = "1.0.0";
+    },
+  ]) {
+    const { root } = await bumpFixture();
+    try {
+      const launcherPath = join(root, "packages/launcher/package.json");
+      const launcher = JSON.parse(await fs.readFile(launcherPath, "utf8"));
+      mutate(launcher);
+      await fs.writeFile(launcherPath, JSON.stringify(launcher), "utf8");
+      await assert.rejects(() => checkVersions(root));
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  }
+});
+
 test("a bump updates launcher metadata and validates even the no-op path", async () => {
   const { root, version, tag } = await bumpFixture();
   try {
@@ -111,7 +204,7 @@ test("a bump updates launcher metadata and validates even the no-op path", async
     const afterLauncher = JSON.parse(await fs.readFile(launcherPath, "utf8"));
     for (const target of TARGETS) {
       assert.equal(
-        afterLauncher.optionalDependencies[`@deerdaily/bot-api-${target.id}`],
+        afterLauncher.optionalDependencies[target.packageName],
         version,
       );
     }

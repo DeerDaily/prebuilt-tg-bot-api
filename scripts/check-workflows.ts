@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { isMain } from "./command.ts";
-import { TARGETS } from "./targets.ts";
+import { RUNNER_BY_TARGET, TARGETS } from "./targets.ts";
 
 type RecordObject = Record<string, unknown>;
 
@@ -15,17 +15,6 @@ function asRecord(value: unknown, label: string): RecordObject {
   return value as RecordObject;
 }
 
-function asLiteralString(value: unknown, label: string): string {
-  assert.ok(
-    typeof value === "string" &&
-      value.length > 0 &&
-      !value.includes("${{") &&
-      !value.includes("}}"),
-    `${label}: expected a literal non-empty string`,
-  );
-  return value;
-}
-
 function needsList(value: unknown, label: string): string[] {
   if (typeof value === "string") return [value];
   assert.ok(
@@ -35,13 +24,9 @@ function needsList(value: unknown, label: string): string[] {
   return value;
 }
 
-function parseWorkflow(yamlText: string, source: string): RecordObject {
-  return asRecord(parse(yamlText, { uniqueKeys: true }), source);
-}
-
 function assertMatrixJob(
   jobs: RecordObject,
-  jobName: string,
+  jobName: "build" | "smoke",
   source: string,
 ): void {
   const job = asRecord(jobs[jobName], `${source}: jobs.${jobName}`);
@@ -51,12 +36,8 @@ function assertMatrixJob(
     matrixRunnerExpr,
     `${source}: jobs.${jobName}.runs-on must bind to ${matrixRunnerExpr}`,
   );
-  const strategy = asRecord(
-    job.strategy,
-    `${source}: jobs.${jobName}.strategy`,
-  );
   const matrix = asRecord(
-    strategy.matrix,
+    asRecord(job.strategy, `${source}: jobs.${jobName}.strategy`).matrix,
     `${source}: jobs.${jobName}.strategy.matrix`,
   );
   assert.deepEqual(
@@ -68,26 +49,29 @@ function assertMatrixJob(
     Array.isArray(matrix.include),
     `${source}: jobs.${jobName}.strategy.matrix.include must be a list`,
   );
-
-  const found: string[] = [];
-  for (let i = 0; i < matrix.include.length; i++) {
-    const rowLabel = `${source}: jobs.${jobName}.strategy.matrix.include[${i}]`;
-    const row = asRecord(matrix.include[i], rowLabel);
-    found.push(asLiteralString(row.target, `${rowLabel}.target`));
-    asLiteralString(row.runner, `${rowLabel}.runner`);
-  }
-
-  const unique = new Set(found);
-  assert.equal(
-    unique.size,
-    found.length,
-    `Duplicate target entries in ${source}: ${found.join(", ")}`,
+  const sortRows = (
+    rows: ReadonlyArray<{ target: unknown; runner: unknown }>,
+  ) =>
+    [...rows].sort((a, b) => String(a.target).localeCompare(String(b.target)));
+  const actual = sortRows(
+    matrix.include.map((entry, i) => {
+      const row = asRecord(
+        entry,
+        `${source}: jobs.${jobName}.strategy.matrix.include[${i}]`,
+      );
+      return { target: row.target, runner: row.runner };
+    }),
   );
-  const expected = TARGETS.map((target) => target.id).sort();
+  const expected = sortRows(
+    TARGETS.map((target) => ({
+      target: target.id,
+      runner: RUNNER_BY_TARGET[target.id][jobName],
+    })),
+  );
   assert.deepEqual(
-    [...unique].sort(),
+    actual,
     expected,
-    `${source} jobs.${jobName} matrix targets must match TARGETS in packages/launcher/src/targets.ts`,
+    `${source}: jobs.${jobName} matrix rows must match RUNNER_BY_TARGET in scripts/targets.ts`,
   );
 }
 
@@ -95,23 +79,22 @@ export function checkBuildWorkflowYaml(
   yamlText: string,
   source = ".github/workflows/build-binaries.yml",
 ): void {
-  const workflow = parseWorkflow(yamlText, source);
-  const jobs = asRecord(workflow.jobs, `${source}: jobs`);
+  const jobs = asRecord(
+    asRecord(parse(yamlText, { uniqueKeys: true }), source).jobs,
+    `${source}: jobs`,
+  );
   assertMatrixJob(jobs, "build", source);
 
   const smoke = asRecord(jobs.smoke, `${source}: jobs.smoke`);
-  assert.equal(
-    smoke.uses,
-    "./.github/workflows/smoke.yml",
-    `${source}: jobs.smoke must call ./.github/workflows/smoke.yml`,
-  );
+  assert.equal(smoke.uses, "./.github/workflows/smoke.yml");
   assert.ok(
     needsList(smoke.needs, `${source}: jobs.smoke.needs`).includes("build"),
     `${source}: jobs.smoke must depend on build`,
   );
-
-  const stage = asRecord(jobs.stage, `${source}: jobs.stage`);
-  const stageNeeds = needsList(stage.needs, `${source}: jobs.stage.needs`);
+  const stageNeeds = needsList(
+    asRecord(jobs.stage, `${source}: jobs.stage`).needs,
+    `${source}: jobs.stage.needs`,
+  );
   assert.ok(
     stageNeeds.includes("build") && stageNeeds.includes("smoke"),
     `${source}: jobs.stage must depend on both build and smoke`,
@@ -122,8 +105,10 @@ export function checkSmokeWorkflowYaml(
   yamlText: string,
   source = ".github/workflows/smoke.yml",
 ): void {
-  const workflow = parseWorkflow(yamlText, source);
-  const jobs = asRecord(workflow.jobs, `${source}: jobs`);
+  const jobs = asRecord(
+    asRecord(parse(yamlText, { uniqueKeys: true }), source).jobs,
+    `${source}: jobs`,
+  );
   assertMatrixJob(jobs, "smoke", source);
 }
 

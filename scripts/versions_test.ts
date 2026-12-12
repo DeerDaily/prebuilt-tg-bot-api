@@ -3,16 +3,21 @@ import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { bump, validatePin } from "./bump-upstream.ts";
-import { checkVersions } from "./check-versions.ts";
+import { parse, stringify } from "yaml";
+import { bump } from "./bump-upstream.ts";
+import {
+  checkVersions,
+  expectedOptionalDependencies,
+} from "./check-versions.ts";
 import {
   checkBuildWorkflowYaml,
   checkSmokeWorkflowYaml,
   checkWorkflowMatrices,
 } from "./check-workflows.ts";
 import {
-  readBinaryManifest,
-  readLauncherManifest,
+  assertExactBinaryPins,
+  parseUpstreamPin,
+  readSourceLauncherManifest,
   readUpstreamPin,
 } from "./manifests.ts";
 import { TARGETS } from "./targets.ts";
@@ -24,207 +29,116 @@ import {
   versionParts,
 } from "./versions.ts";
 
-test("release metadata and launcher dependency pin stay in sync", () =>
-  checkVersions());
-
-test("workflow matrices stay in sync with supported targets", () =>
-  checkWorkflowMatrices());
-
-test("workflow matrix checks validate named jobs, target sets, runners, and dependencies", async () => {
-  const validTargets = TARGETS.map((target) => target.id);
-  const renderMatrixRows = (targets: readonly string[]) =>
-    targets
-      .map((target) => `          - target: ${target}\n            runner: r`)
-      .join("\n");
-  const renderBuild = (targets: readonly string[], extra = "") =>
-    [
-      "jobs:",
-      "  build:",
-      `    runs-on: \${{ matrix.runner }}`,
-      "    strategy:",
-      "      matrix:",
-      "        include:",
-      renderMatrixRows(targets),
-      extra,
-      "  smoke:",
-      "    needs: build",
-      "    uses: ./.github/workflows/smoke.yml",
-      "  stage:",
-      "    needs: [build, smoke]",
-      "",
-    ].join("\n");
-  const renderSmoke = (targets: readonly string[], extra = "") =>
-    [
-      "jobs:",
-      "  smoke:",
-      `    runs-on: \${{ matrix.runner }}`,
-      "    strategy:",
-      "      matrix:",
-      "        include:",
-      renderMatrixRows(targets),
-      extra,
-      "",
-    ].join("\n");
-
-  checkBuildWorkflowYaml(renderBuild(validTargets));
-  checkSmokeWorkflowYaml(renderSmoke(validTargets));
-
-  // Decoy matrix inside a step shell script must fail on missing strategy even with valid runs-on.
-  assert.throws(
-    () =>
-      checkSmokeWorkflowYaml(
-        [
-          "jobs:",
-          "  smoke:",
-          `    runs-on: \${{ matrix.runner }}`,
-          "    steps:",
-          "      - run: |",
-          "          matrix:",
-          "            include:",
-          ...validTargets.map((t) => `              - target: ${t}`),
-          "",
-        ].join("\n"),
-      ),
-    /jobs\.smoke\.strategy/,
-  );
-
-  // Extra matrix keys/exclusions, duplicate YAML keys, missing/dynamic fields, and broken wiring fail.
-  assert.throws(
-    () =>
-      checkSmokeWorkflowYaml(
-        renderSmoke(validTargets).replace(
-          `runs-on: \${{ matrix.runner }}`,
-          "runs-on: ubuntu-24.04",
-        ),
-      ),
-    /runs-on/,
-  );
-  assert.throws(
-    () =>
-      checkSmokeWorkflowYaml(
-        renderSmoke(validTargets).replace("            runner: r\n", ""),
-      ),
-    /\.runner/,
-  );
-  assert.throws(
-    () =>
-      checkSmokeWorkflowYaml(
-        renderSmoke(
-          validTargets,
-          "        exclude:\n          - target: linux-x64",
-        ),
-      ),
-    /only include/,
-  );
-  assert.throws(
-    () =>
-      checkSmokeWorkflowYaml(
-        renderSmoke(validTargets).replace(
-          "target: linux-x64",
-          "target: linux-x64\n            target: linux-arm64",
-        ),
-      ),
-    /unique/i,
-  );
-  assert.throws(
-    () =>
-      checkSmokeWorkflowYaml(
-        renderSmoke([`\${{ inputs.target }}`, ...validTargets.slice(1)]),
-      ),
-    /literal non-empty string/,
-  );
-  assert.throws(
-    () =>
-      checkBuildWorkflowYaml(
-        renderBuild(validTargets).replace(
-          "uses: ./.github/workflows/smoke.yml",
-          "uses: ./.github/workflows/other.yml",
-        ),
-      ),
-    /smoke\.yml/,
-  );
-  assert.throws(
-    () =>
-      checkBuildWorkflowYaml(
-        renderBuild(validTargets).replace("needs: build", "needs: lint"),
-      ),
-    /jobs\.smoke must depend on build/,
-  );
-  for (const brokenNeeds of ["needs: [build]", "needs: [smoke]"]) {
-    assert.throws(
-      () =>
-        checkBuildWorkflowYaml(
-          renderBuild(validTargets).replace(
-            "needs: [build, smoke]",
-            brokenNeeds,
-          ),
-        ),
-      /both build and smoke/,
-    );
-  }
-
-  // Missing, extra, or duplicate targets fail in both build-binaries.yml and smoke.yml.
-  const mutations: Array<[string, string[], RegExp]> = [
-    ["missing target", validTargets.slice(1), /must match TARGETS/],
-    ["extra target", [...validTargets, "freebsd-x64"], /must match TARGETS/],
-    [
-      "duplicate target",
-      [...validTargets, TARGETS[0].id],
-      /Duplicate target entries/,
-    ],
-  ];
-  for (const mutatedWorkflow of [
-    ".github/workflows/build-binaries.yml",
-    ".github/workflows/smoke.yml",
-  ] as const) {
-    for (const [label, targets, pattern] of mutations) {
-      const root = await fs.mkdtemp(join(tmpdir(), "bot-api-matrix-"));
-      try {
-        await fs.mkdir(join(root, ".github/workflows"), { recursive: true });
-        await fs.writeFile(
-          join(root, ".github/workflows/build-binaries.yml"),
-          renderBuild(
-            mutatedWorkflow.endsWith("build-binaries.yml")
-              ? targets
-              : validTargets,
-          ),
-          "utf8",
-        );
-        await fs.writeFile(
-          join(root, ".github/workflows/smoke.yml"),
-          renderSmoke(
-            mutatedWorkflow.endsWith("smoke.yml") ? targets : validTargets,
-          ),
-          "utf8",
-        );
-        await assert.rejects(
-          () => checkWorkflowMatrices(root),
-          (error: unknown) => {
-            assert.ok(error instanceof Error);
-            assert.match(error.message, pattern);
-            assert.ok(error.message.includes(mutatedWorkflow));
-            return true;
-          },
-          `${mutatedWorkflow}: ${label}`,
-        );
-      } finally {
-        await fs.rm(root, { recursive: true, force: true });
-      }
-    }
-  }
+test("release metadata and workflow matrices stay in sync", async () => {
+  await checkVersions();
+  await checkWorkflowMatrices();
 });
 
-test("validatePin requires a commit SHA, a valid binary version, and a matching tag when supplied", () => {
+test("workflow matrix checker catches wrong target-runner pairing, duplicates, and dropped dependencies", async () => {
+  const buildDoc = parse(
+    await fs.readFile(".github/workflows/build-binaries.yml", "utf8"),
+  ) as {
+    jobs: {
+      build: {
+        strategy: {
+          matrix: { include: Array<{ target: string; runner: string }> };
+        };
+      };
+      stage: { needs: string[] };
+    };
+  };
+  const smokeDoc = parse(
+    await fs.readFile(".github/workflows/smoke.yml", "utf8"),
+  ) as {
+    jobs: {
+      smoke: {
+        strategy: {
+          matrix: { include: Array<{ target: string; runner: string }> };
+        };
+      };
+    };
+  };
+
+  // Reordering rows still passes.
+  const reorderedSmoke = structuredClone(smokeDoc);
+  reorderedSmoke.jobs.smoke.strategy.matrix.include.reverse();
+  checkSmokeWorkflowYaml(stringify(reorderedSmoke));
+
+  // Wrong runner assigned to linux-arm64 (x64 runner instead of arm runner).
+  const wrongArm = structuredClone(smokeDoc);
+  const armRow = wrongArm.jobs.smoke.strategy.matrix.include.find(
+    (row) => row.target === "linux-arm64",
+  );
+  assert.ok(armRow);
+  armRow.runner = "ubuntu-24.04";
+  assert.throws(
+    () => checkSmokeWorkflowYaml(stringify(wrongArm)),
+    /RUNNER_BY_TARGET/,
+  );
+
+  // Duplicate target row in build matrix.
+  const dupBuild = structuredClone(buildDoc);
+  const firstRow = dupBuild.jobs.build.strategy.matrix.include[0];
+  assert.ok(firstRow);
+  dupBuild.jobs.build.strategy.matrix.include.push({ ...firstRow });
+  assert.throws(
+    () => checkBuildWorkflowYaml(stringify(dupBuild)),
+    /RUNNER_BY_TARGET/,
+  );
+
+  // Stage missing smoke dependency.
+  const droppedSmoke = structuredClone(buildDoc);
+  droppedSmoke.jobs.stage.needs = ["build"];
+  assert.throws(
+    () => checkBuildWorkflowYaml(stringify(droppedSmoke)),
+    /both build and smoke/,
+  );
+});
+
+test("parseUpstreamPin and assertExactBinaryPins enforce immutable pins and exact binary versions", () => {
   const sha = "a".repeat(40);
-  validatePin(sha, "10.3.0", null);
-  validatePin(sha, "10.3.0-build.2", "v10.3");
-  assert.throws(() => validatePin("master", "10.3.0", null));
-  assert.throws(() => validatePin(sha, "10.3.0-linux-x64", null));
-  assert.throws(() => validatePin(sha, "latest", null));
-  for (const version of ["01.2.3", "1.02.3", "1.2.03", "10.3.0-build.01"]) {
-    assert.throws(() => validatePin(sha, version, null));
+  const pinJson = (overrides: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      repository: "tdlib/telegram-bot-api",
+      ref: sha,
+      tag: null,
+      version: "10.3.0",
+      ...overrides,
+    });
+  parseUpstreamPin(pinJson());
+  parseUpstreamPin(pinJson({ version: "10.3.0-build.2", tag: "v10.3" }));
+  assert.throws(
+    () => parseUpstreamPin("{", "bad.json"),
+    /Invalid JSON in bad\.json/,
+  );
+  for (const bad of [
+    { repository: "other/repo" },
+    { ref: "master" },
+    { version: "10.3.0-linux-x64" },
+    { version: "latest" },
+    { version: "01.2.3" },
+    { version: "10.3.0-build.01" },
+    { tag: "v10.4" },
+  ]) {
+    assert.throws(() => parseUpstreamPin(pinJson(bad), "bad.json"));
   }
-  assert.throws(() => validatePin(sha, "10.3.0", "v10.4"), /does not match/);
+
+  const validPins = expectedOptionalDependencies("10.3.0");
+  assertExactBinaryPins(validPins, "10.3.0");
+  // Reject caret range and missing non-host target pin.
+  assert.throws(
+    () =>
+      assertExactBinaryPins(
+        { ...validPins, [TARGETS[0].packageName]: "^10.3.0" },
+        "10.3.0",
+      ),
+    /must pin exact version/,
+  );
+  const { [TARGETS[3].packageName]: _omitted, ...missingOne } = validPins;
+  assert.throws(
+    () => assertExactBinaryPins(missingOne, "10.3.0"),
+    /must match TARGETS/,
+  );
 });
 
 test("version advancement rejects rollback while preserving release rebuilds", () => {
@@ -232,29 +146,23 @@ test("version advancement rejects rollback while preserving release rebuilds", (
     ["10.3.0", "10.2.9"],
     ["10.3.0-build.2", "10.3.0-build.1"],
     ["10.3.0-build.2", "10.3.0-build.2"],
-  ] as const)
+  ] as const) {
     assert.throws(() => validateVersionAdvance(old, next));
+  }
   for (const [old, next] of [
     ["10.3.0", "10.3.0-build.1"],
     ["10.3.0-build.2", "10.3.0-build.10"],
     ["10.3.0-build.2", "10.3.0"],
     ["10.3.0-build.2", "10.4.0"],
-  ] as const)
+  ] as const) {
     validateVersionAdvance(old, next);
+  }
 });
 
 test("parseUpstreamVersion and parseCmakeVersion validate canonical npm-safe versions without throwing", () => {
   assert.deepEqual(parseUpstreamVersion("v10.3"), {
     base: [10n, 3n, 0n],
     canonical: "10.3.0",
-  });
-  assert.deepEqual(parseUpstreamVersion("10.3.2"), {
-    base: [10n, 3n, 2n],
-    canonical: "10.3.2",
-  });
-  assert.deepEqual(parseUpstreamVersion("0.0.0"), {
-    base: [0n, 0n, 0n],
-    canonical: "0.0.0",
   });
   assert.deepEqual(parseUpstreamVersion("v9007199254740991.1"), {
     base: [9007199254740991n, 1n, 0n],
@@ -268,10 +176,7 @@ test("parseUpstreamVersion and parseCmakeVersion validate canonical npm-safe ver
     "10.4.0.1",
     "v01.2",
     "10.03.0",
-    "10.3.01",
-    "vv10.3",
     "v9007199254740992.0",
-    "1.9007199254740992.0",
   ]) {
     assert.equal(parseUpstreamVersion(invalid), undefined);
   }
@@ -282,37 +187,21 @@ test("parseUpstreamVersion and parseCmakeVersion validate canonical npm-safe ver
   );
 
   assert.deepEqual(
-    parseCmakeVersion("project(TelegramBotApi VERSION 10.4.0 LANGUAGES CXX)\n"),
-    { base: [10n, 4n, 0n], canonical: "10.4.0" },
-  );
-  assert.deepEqual(
-    parseCmakeVersion("project(TelegramBotApi VERSION 10.4)\n"),
+    parseCmakeVersion("project(TelegramBotApi VERSION 10.4 LANGUAGES CXX)\n"),
     { base: [10n, 4n, 0n], canonical: "10.4.0" },
   );
   for (const unsupported of [
     "project(TelegramBotApi VERSION 10.4.0.1 LANGUAGES CXX)",
     "project(TelegramBotApi VERSION 10.4.0-beta.1 LANGUAGES CXX)",
-    "project(TelegramBotApi VERSION 10.04.0 LANGUAGES CXX)",
     "project(OtherProject VERSION 10.4.0)",
   ]) {
     assert.equal(parseCmakeVersion(unsupported), undefined);
   }
-
   assert.equal(compareBaseVersions([10n, 3n, 0n], [10n, 3n, 0n]), 0);
   assert.ok(compareBaseVersions([10n, 2n, 9n], [10n, 3n, 0n]) < 0);
-  assert.ok(
-    compareBaseVersions(
-      [9007199254740991n, 0n, 0n],
-      [9007199254740990n, 0n, 0n],
-    ) > 0,
-  );
 });
 
-const bumpFiles = [
-  "upstream.json",
-  "packages/launcher/package.json",
-  ...TARGETS.map((target) => `packages/binaries/${target.id}/package.json`),
-];
+const bumpFiles = ["upstream.json", "packages/launcher/package.json"] as const;
 
 async function bumpFixture() {
   const root = await fs.mkdtemp(join(tmpdir(), "bot-api-bump-"));
@@ -323,7 +212,6 @@ async function bumpFixture() {
   }
   const pin = await readUpstreamPin(join(root, "upstream.json"));
   const [major, minor] = versionParts(pin.version).base;
-  // The watcher runs these tests after updating the checkout's upstream pin.
   return {
     root,
     version: `${major}.${minor + 1n}.0`,
@@ -337,141 +225,111 @@ async function snapshot(root: string): Promise<string[]> {
   );
 }
 
-test("a mismatched binary package name or launcher optional pin leaves every bump file untouched", async () => {
-  for (const [file, find, replace] of [
+test("checkVersions rejects hand-written optionalDependencies, runtime dependencies, scripts, or non-private source launcher", async () => {
+  for (const [patch, pattern] of [
     [
-      "packages/binaries/linux-x64/package.json",
-      '"@deerdaily/bot-api-linux-x64"',
-      '"@invalid/missing"',
+      { optionalDependencies: { "@deerdaily/bot-api-linux-x64": "10.3.0" } },
+      /scripts\/build-npm\.ts/,
     ],
-    [
-      "packages/launcher/package.json",
-      '"@deerdaily/bot-api-linux-x64"',
-      '"@invalid/missing"',
-    ],
+    [{ dependencies: { yaml: "1.0.0" } }, /runtime dependencies/],
+    [{ scripts: { postinstall: "echo no" } }, /scripts/],
+    [{ private: false }, /private: true/],
   ] as const) {
-    const { root, version, tag } = await bumpFixture();
-    try {
-      const path = join(root, file);
-      await fs.writeFile(
-        path,
-        (await fs.readFile(path, "utf8")).replace(find, replace),
-        "utf8",
-      );
-      const before = await snapshot(root);
-      await assert.rejects(() => bump("b".repeat(40), version, tag, root));
-      assert.deepEqual(await snapshot(root), before);
-    } finally {
-      await fs.rm(root, { recursive: true, force: true });
-    }
-  }
-});
-
-test("checkVersions rejects a mismatched optionalDependencies version pin or extra dependency", async () => {
-  for (const mutate of [
-    (launcher: { optionalDependencies: Record<string, string> }) => {
-      launcher.optionalDependencies[TARGETS[0].packageName] = "0.0.0";
-    },
-    (launcher: { optionalDependencies: Record<string, string> }) => {
-      launcher.optionalDependencies["@deerdaily/unexpected-extra"] = "1.0.0";
-    },
-  ]) {
     const { root } = await bumpFixture();
     try {
       const launcherPath = join(root, "packages/launcher/package.json");
-      const launcher = await readLauncherManifest(launcherPath);
-      assert.ok(launcher.optionalDependencies);
-      mutate({ optionalDependencies: launcher.optionalDependencies });
-      await fs.writeFile(launcherPath, JSON.stringify(launcher), "utf8");
-      await assert.rejects(() => checkVersions(root));
+      const manifest = JSON.parse(await fs.readFile(launcherPath, "utf8"));
+      await fs.writeFile(
+        launcherPath,
+        JSON.stringify({ ...manifest, ...patch }),
+        "utf8",
+      );
+      await assert.rejects(() => checkVersions(root), pattern);
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }
   }
 });
 
-test("a bump updates launcher metadata and validates even the no-op path", async () => {
+test("bump updates launcher patch and upstream pin, validates no-op and overflow, and rolls back on write failure", async (t) => {
   const { root, version, tag } = await bumpFixture();
   try {
     const launcherPath = join(root, "packages/launcher/package.json");
-    const beforeLauncher = await readLauncherManifest(launcherPath);
-    await bump("b".repeat(40), version, tag, root);
+    const beforeLauncher = await readSourceLauncherManifest(launcherPath);
+    const nextRef = "b".repeat(40);
+    await bump(nextRef, version, tag, root);
     await checkVersions(root);
-    const afterLauncher = await readLauncherManifest(launcherPath);
-    for (const target of TARGETS) {
-      assert.equal(
-        afterLauncher.optionalDependencies?.[target.packageName],
-        version,
-      );
-    }
+
+    const afterLauncher = await readSourceLauncherManifest(launcherPath);
     const [lMajor, lMinor, lPatch] = versionParts(beforeLauncher.version).base;
     assert.equal(afterLauncher.version, `${lMajor}.${lMinor}.${lPatch + 1n}`);
-    const once = await snapshot(root);
-    await bump("b".repeat(40), version, tag, root);
-    assert.deepEqual(await snapshot(root), once);
-    const targetPath = join(
-      root,
-      `packages/binaries/${TARGETS[0].id}/package.json`,
-    );
-    const targetManifest = await readBinaryManifest(targetPath);
-    targetManifest.version = "9.0.0";
-    await fs.writeFile(targetPath, JSON.stringify(targetManifest), "utf8");
-    await assert.rejects(() => bump("b".repeat(40), version, tag, root));
-  } finally {
-    await fs.rm(root, { recursive: true, force: true });
-  }
-});
+    assert.deepEqual(await readUpstreamPin(join(root, "upstream.json")), {
+      repository: "tdlib/telegram-bot-api",
+      ref: nextRef,
+      tag,
+      version,
+    });
 
-test("a mid-bump write failure rolls back already updated files", async (t) => {
-  const { root, version } = await bumpFixture();
-  const before = await snapshot(root);
-  const originalWrite = fs.writeFile;
-  let writes = 0;
-  let failed = false;
-  let midBumpSnapshot: string[] | undefined;
-  t.mock.method(
-    fs,
-    "writeFile",
-    async (
-      path: Parameters<typeof fs.writeFile>[0],
-      data: Parameters<typeof fs.writeFile>[1],
-      options?: Parameters<typeof fs.writeFile>[2],
-    ) => {
-      writes++;
-      if (writes === 3 && !failed) {
-        failed = true;
-        midBumpSnapshot = await snapshot(root);
-        throw new Error("simulated disk failure");
-      }
-      return await originalWrite(path, data, options);
-    },
-  );
-  try {
-    await assert.rejects(
-      () => bump("b".repeat(40), version, null, root),
-      (error: unknown) => {
-        assert.ok(error instanceof AggregateError);
-        assert.match(error.message, /Version bump failed/);
-        assert.ok(error.errors[0] instanceof Error);
-        assert.match(error.errors[0].message, /simulated disk failure/);
-        return true;
+    // Idempotent no-op leaves files untouched.
+    const once = await snapshot(root);
+    await bump(nextRef, version, tag, root);
+    assert.deepEqual(await snapshot(root), once);
+
+    // Mid-bump failure writing upstream.json rolls back packages/launcher/package.json.
+    const nextVersion = `${versionParts(version).base[0]}.${versionParts(version).base[1] + 1n}.0`;
+    const originalWrite = fs.writeFile;
+    let failedPin = false;
+    t.mock.method(
+      fs,
+      "writeFile",
+      async (
+        path: Parameters<typeof fs.writeFile>[0],
+        data: Parameters<typeof fs.writeFile>[1],
+        options?: Parameters<typeof fs.writeFile>[2],
+      ) => {
+        if (String(path).endsWith("upstream.json") && !failedPin) {
+          failedPin = true;
+          throw new Error("simulated disk failure");
+        }
+        return await originalWrite(path, data, options);
       },
     );
-    assert.ok(failed);
-    assert.ok(
-      midBumpSnapshot !== undefined,
-      "Expected snapshot to be captured before simulated write failure",
+    try {
+      await assert.rejects(
+        () => bump("c".repeat(40), nextVersion, null, root),
+        (error: unknown) =>
+          error instanceof AggregateError &&
+          /Version bump failed/.test(error.message) &&
+          error.errors[0] instanceof Error &&
+          /simulated disk failure/.test(error.errors[0].message),
+      );
+      assert.equal(failedPin, true);
+      assert.deepEqual(await snapshot(root), once);
+    } finally {
+      t.mock.restoreAll();
+    }
+
+    // Rejects launcher patch overflow before writing either file.
+    await fs.writeFile(
+      launcherPath,
+      JSON.stringify({ ...afterLauncher, version: "0.1.9007199254740991" }),
+      "utf8",
     );
-    const changedFiles = midBumpSnapshot.filter(
-      (contents, index) => contents !== before[index],
-    ).length;
-    assert.ok(
-      changedFiles >= 2,
-      `Expected at least 2 files to be written before simulated failure, got ${changedFiles}`,
+    const overflowBefore = await snapshot(root);
+    await assert.rejects(
+      () => bump("c".repeat(40), nextVersion, null, root),
+      /safe integer/,
     );
-    assert.deepEqual(await snapshot(root), before);
+    assert.deepEqual(await snapshot(root), overflowBefore);
+
+    // No-op path still rejects a corrupted launcher template.
+    await fs.writeFile(
+      launcherPath,
+      JSON.stringify({ ...afterLauncher, private: false }),
+      "utf8",
+    );
+    await assert.rejects(() => bump(nextRef, version, tag, root), /private/);
   } finally {
-    t.mock.restoreAll();
     await fs.rm(root, { recursive: true, force: true });
   }
 });

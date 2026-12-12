@@ -63,4 +63,4 @@ jobs:
           # allowing launcher_test.ts to run alongside built-JS entrypoint tests.
           node-version: ">=22.18 <23"
       - name: Verify launcher tests and built entrypoints on Node 22
-        run: node --test packages/launcher/launcher_test.ts scripts/node-launcher-test.mjs
+        run: node --test packages/launcher/launcher_test.ts scripts/node-launcher-test.ts

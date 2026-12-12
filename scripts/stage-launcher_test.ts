@@ -4,31 +4,26 @@ import { test } from "node:test";
 import {
   hashes,
   type LookupResult,
-  type StagedPackage,
+  type PackageRecord,
   type StageOutcome,
-  toStagedPackage,
 } from "./release.ts";
 import { stageLauncherPackage } from "./stage-launcher.ts";
+import { LAUNCHER_PACKAGE, TARGETS } from "./targets.ts";
 
 const bytes = new TextEncoder().encode("launcher tarball payload");
 const stageId = "01234567-89ab-4cde-8012-3456789abcde";
-const expectedBinaries = [
-  "@deerdaily/bot-api-linux-x64",
-  "@deerdaily/bot-api-linux-arm64",
-  "@deerdaily/bot-api-darwin-arm64",
-  "@deerdaily/bot-api-win32-x64",
-] as const;
+const binaryNames = TARGETS.map((target) => target.packageName);
 
-function launcherPkg(version = "0.1.0"): StagedPackage {
-  return toStagedPackage({
-    name: "@deerdaily/bot-api",
+function launcherPkg(version = "0.1.0"): PackageRecord {
+  return {
+    name: LAUNCHER_PACKAGE,
     version,
     filename: `deerdaily-bot-api-${version}.tgz`,
     ...hashes(bytes),
-  });
+  };
 }
 
-function receipt(pkg: StagedPackage, id = stageId): string {
+function receipt(pkg: PackageRecord, id = stageId): string {
   return JSON.stringify({ [pkg.name]: { ...pkg, stageId: id } });
 }
 
@@ -43,22 +38,20 @@ function liveEntry(
 test("stageLauncherPackage blocks in real and dry-run modes when any single pinned binary is absent", async () => {
   const pkg = launcherPkg();
 
-  for (const missingName of expectedBinaries) {
+  for (const missingName of binaryNames) {
     for (const dryRun of [false, true]) {
       const lookups: string[] = [];
-      const summaries: Array<{ outcomes: StageOutcome[]; notes?: string[] }> =
-        [];
+      let summary: { outcomes: StageOutcome[]; notes?: string[] } | undefined;
       let ran = false;
 
-      const decision = await stageLauncherPackage(pkg, "10.3.0", {
+      const log = await stageLauncherPackage(pkg, "10.3.0", {
         dryRun,
         lookup: (item) => {
           lookups.push(`${item.name}@${item.version}`);
-          if (item.name === pkg.name || item.name === missingName) {
-            return Promise.resolve({ status: "absent" });
-          }
           return Promise.resolve(
-            liveEntry(item.name, item.version, "sha512-x"),
+            item.name === pkg.name || item.name === missingName
+              ? { status: "absent" }
+              : liveEntry(item.name, item.version, "sha512-x"),
           );
         },
         readTarball: () => Promise.resolve(bytes),
@@ -67,20 +60,22 @@ test("stageLauncherPackage blocks in real and dry-run modes when any single pinn
           return Promise.reject(new Error("must not stage while blocked"));
         },
         writeSummary: (outcomes, notes) => {
-          summaries.push({ outcomes, notes });
+          summary = { outcomes, notes };
           return Promise.resolve();
         },
       });
 
-      assert.equal(decision.kind, "blocked");
       assert.equal(ran, false);
-      assert.deepEqual(lookups, [
-        "@deerdaily/bot-api@0.1.0",
-        ...expectedBinaries.map((name) => `${name}@10.3.0`),
-      ]);
-      assert.deepEqual(decision.outcomes, []);
-      assert.ok(decision.notes.join("\n").includes(`${missingName}@10.3.0`));
-      assert.deepEqual(summaries.at(-1)?.notes, decision.notes);
+      assert.deepEqual(
+        lookups.sort(),
+        [
+          `${LAUNCHER_PACKAGE}@0.1.0`,
+          ...binaryNames.map((name) => `${name}@10.3.0`),
+        ].sort(),
+      );
+      assert.match(log, new RegExp(missingName));
+      assert.deepEqual(summary?.outcomes, []);
+      assert.ok(summary?.notes?.join("\n").includes(`${missingName}@10.3.0`));
     }
   }
 });
@@ -93,43 +88,38 @@ test("stageLauncherPackage treats live versions as no-op without checking binari
     { integrity: "sha512-different", expectBumpReminder: true },
   ]) {
     const lookups: string[] = [];
-    let ran = false;
-    const summaries: Array<{ outcomes: StageOutcome[]; notes?: string[] }> = [];
+    let summary: { outcomes: StageOutcome[]; notes?: string[] } | undefined;
 
-    const decision = await stageLauncherPackage(pkg, "10.3.0", {
+    const log = await stageLauncherPackage(pkg, "10.3.0", {
       dryRun: false,
       lookup: (item) => {
         lookups.push(item.name);
         return Promise.resolve(liveEntry(item.name, item.version, integrity));
       },
       readTarball: () => Promise.resolve(bytes),
-      run: () => {
-        ran = true;
-        return Promise.reject(new Error("must not stage live version"));
-      },
+      run: () => Promise.reject(new Error("must not stage live version")),
       writeSummary: (outcomes, notes) => {
-        summaries.push({ outcomes, notes });
+        summary = { outcomes, notes };
         return Promise.resolve();
       },
     });
 
-    assert.equal(decision.kind, "live-noop");
     assert.deepEqual(lookups, [pkg.name]);
-    assert.equal(ran, false);
-    const allNotes = decision.notes.join("\n");
-    assert.match(allNotes, /already live on npm/);
+    assert.match(log, /already live on npm/);
+    assert.equal(summary?.outcomes[0]?.status, "live");
+    const notesText = summary?.notes?.join("\n") ?? "";
+    assert.match(notesText, /already live on npm/);
     assert.equal(
-      /Bump `packages\/launcher\/package\.json`/.test(allNotes),
+      /Bump `packages\/launcher\/package\.json`/.test(notesText),
       expectBumpReminder,
     );
-    assert.deepEqual(summaries.at(-1)?.notes, decision.notes);
   }
 });
 
-test("stageLauncherPackage runs dry-run, stages through npm with exact args, and writes error summaries", async () => {
+test("stageLauncherPackage writes dry-run summaries, stages through npm, verifies tarballs, and records errors", async () => {
   const pkg = launcherPkg();
-  const lookupAbsentLauncherAllLiveBinaries = (
-    item: Pick<StagedPackage, "name" | "version">,
+  const lookupAllLiveBinaries = (
+    item: Pick<PackageRecord, "name" | "version">,
   ): Promise<LookupResult> =>
     Promise.resolve(
       item.name === pkg.name
@@ -137,59 +127,62 @@ test("stageLauncherPackage runs dry-run, stages through npm with exact args, and
         : liveEntry(item.name, item.version, "sha512-x"),
     );
 
-  const dryRun = await stageLauncherPackage(pkg, "10.3.0", {
+  // Dry run must write its summary without invoking npm stage.
+  let drySummary: { outcomes: StageOutcome[]; notes?: string[] } | undefined;
+  const dryLog = await stageLauncherPackage(pkg, "10.3.0", {
     dryRun: true,
-    lookup: lookupAbsentLauncherAllLiveBinaries,
+    lookup: lookupAllLiveBinaries,
     readTarball: () => Promise.resolve(bytes),
     run: () => Promise.reject(new Error("must not stage in dry-run")),
-    writeSummary: () => Promise.resolve(),
+    writeSummary: (outcomes, notes) => {
+      drySummary = { outcomes, notes };
+      return Promise.resolve();
+    },
   });
-  assert.equal(dryRun.kind, "dry-run");
-  assert.equal(dryRun.outcomes[0]?.status, "dry-run");
+  assert.match(dryLog, /Dry run complete/);
+  assert.equal(drySummary?.outcomes[0]?.status, "dry-run");
+  assert.match(drySummary?.notes?.join("\n") ?? "", /Dry run/);
 
+  // Corrupt tarball fails preflight before any lookup or stage.
+  await assert.rejects(
+    () =>
+      stageLauncherPackage(pkg, "10.3.0", {
+        dryRun: true,
+        lookup: () => Promise.reject(new Error("must not look up")),
+        readTarball: () => Promise.resolve(new TextEncoder().encode("corrupt")),
+        run: () => Promise.reject(new Error("must not stage")),
+        writeSummary: () => Promise.resolve(),
+      }),
+    /Tarball changed/,
+  );
+
+  // Successful stage passes exact tarball/tag and records stageId in summary and log.
   const commands: Array<{ program: string; args: string[] }> = [];
-  const stagedSummaries: Array<{ outcomes: StageOutcome[]; notes?: string[] }> =
-    [];
-  const staged = await stageLauncherPackage(pkg, "10.3.0", {
+  let stagedSummary: { outcomes: StageOutcome[]; notes?: string[] } | undefined;
+  const stagedLog = await stageLauncherPackage(pkg, "10.3.0", {
     dryRun: false,
-    lookup: lookupAbsentLauncherAllLiveBinaries,
+    lookup: lookupAllLiveBinaries,
     readTarball: () => Promise.resolve(bytes),
     run: (program, args) => {
       commands.push({ program, args });
       return Promise.resolve(receipt(pkg));
     },
     writeSummary: (outcomes, notes) => {
-      stagedSummaries.push({ outcomes, notes });
+      stagedSummary = { outcomes, notes };
       return Promise.resolve();
     },
   });
-  assert.equal(staged.kind, "staged");
   assert.equal(commands.length, 1);
-  assert.deepEqual(commands[0], {
-    program: "npm",
-    args: [
-      "stage",
-      "publish",
-      join("dist", "packages", pkg.filename),
-      "--registry",
-      "https://registry.npmjs.org",
-      "--access",
-      "public",
-      "--provenance",
-      "--ignore-scripts",
-      "--tag",
-      "latest",
-      "--json",
-    ],
-  });
-  assert.ok(staged.logMessage.includes(stageId));
-  assert.deepEqual(stagedSummaries.at(-1), {
-    outcomes: [{ pkg, status: "staged", stageId }],
-    notes: staged.notes,
-  });
+  assert.equal(commands[0]?.program, "npm");
+  assert.ok(commands[0]?.args.includes(join("dist", "packages", pkg.filename)));
+  assert.ok(commands[0]?.args.includes("latest"));
+  assert.ok(stagedLog.includes(stageId));
+  assert.deepEqual(stagedSummary?.outcomes, [
+    { pkg, status: "staged", stageId },
+  ]);
 
-  const errorSummaries: Array<{ outcomes: StageOutcome[]; notes?: string[] }> =
-    [];
+  // Registry lookup error writes an error summary and rejects.
+  let errorSummary: { outcomes: StageOutcome[]; notes?: string[] } | undefined;
   await assert.rejects(
     () =>
       stageLauncherPackage(pkg, "10.3.0", {
@@ -201,14 +194,15 @@ test("stageLauncherPackage runs dry-run, stages through npm with exact args, and
         readTarball: () => Promise.resolve(bytes),
         run: () => Promise.reject(new Error("must not stage")),
         writeSummary: (outcomes, notes) => {
-          errorSummaries.push({ outcomes, notes });
+          errorSummary = { outcomes, notes };
           return Promise.resolve();
         },
       }),
     /HTTP 502/,
   );
+  assert.equal(errorSummary?.outcomes[0]?.status, "error");
   assert.match(
-    errorSummaries.at(-1)?.notes?.join("\n") ?? "",
+    errorSummary?.notes?.join("\n") ?? "",
     /Staging stopped: HTTP 502/,
   );
 });

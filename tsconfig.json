@@ -7,8 +7,6 @@
     "types": ["node"],
     "strict": true,
     "noUncheckedIndexedAccess": true,
-    "allowJs": true,
-    "checkJs": true,
     "noEmit": true,
     "allowImportingTsExtensions": true,
     "erasableSyntaxOnly": true,
@@ -17,9 +15,5 @@
     "noUnusedParameters": true,
     "skipLibCheck": true
   },
-  "include": [
-    "packages/launcher/**/*.ts",
-    "scripts/**/*.ts",
-    "scripts/**/*.mjs"
-  ]
+  "include": ["packages/launcher/**/*.ts", "scripts/**/*.ts"]
 }

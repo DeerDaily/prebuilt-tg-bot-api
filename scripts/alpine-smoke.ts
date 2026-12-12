@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import { runCommand } from "./command.ts";
-import { readLauncherManifest, readPackedPackages } from "./manifests.ts";
+import { readPackedPackages, readSourceLauncherManifest } from "./manifests.ts";
 import { installFromTestRegistry, testRegistry } from "./registry.ts";
 import { PACKAGES_DIR } from "./release.ts";
 import { LAUNCHER_PACKAGE, targetById } from "./targets.ts";
@@ -16,7 +16,9 @@ assert.equal(
   "linux",
   `Alpine smoke requires a linux target, got ${target.id}`,
 );
-const launcher = await readLauncherManifest("packages/launcher/package.json");
+const launcher = await readSourceLauncherManifest(
+  "packages/launcher/package.json",
+);
 const packages = await readPackedPackages("dist/packages.json");
 const root = await mkdtemp(join(tmpdir(), "bot-api-alpine-smoke-"));
 try {

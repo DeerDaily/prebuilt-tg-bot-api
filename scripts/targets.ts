@@ -15,3 +15,22 @@ export const PACKAGE_SCOPE = LAUNCHER_PACKAGE.slice(
   0,
   LAUNCHER_PACKAGE.indexOf("/"),
 );
+
+export const RUNNER_BY_TARGET = {
+  "linux-x64": {
+    build: "blacksmith-8vcpu-ubuntu-2404",
+    smoke: "ubuntu-24.04",
+  },
+  "linux-arm64": {
+    build: "blacksmith-16vcpu-ubuntu-2404-arm",
+    smoke: "ubuntu-24.04-arm",
+  },
+  "darwin-arm64": {
+    build: "blacksmith-6vcpu-macos-15",
+    smoke: "blacksmith-6vcpu-macos-15",
+  },
+  "win32-x64": {
+    build: "blacksmith-8vcpu-windows-2025",
+    smoke: "windows-latest",
+  },
+} as const satisfies Record<TargetInfo["id"], { build: string; smoke: string }>;

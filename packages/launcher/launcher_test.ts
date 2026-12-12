@@ -16,7 +16,7 @@ import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import {
   childStatus,
   closeServer,
@@ -28,7 +28,7 @@ import {
   statusWithin,
   unusedPort,
 } from "../../scripts/test-helpers.ts";
-import { argumentsFor, createServer, readinessHost } from "./src/api.ts";
+import { type BotApiOptions, createServer } from "./src/api.ts";
 import { type RunningProcess, spawnServer } from "./src/process.ts";
 import { TARGETS, targetById, targetFor } from "./src/targets.ts";
 
@@ -124,66 +124,36 @@ test("targetById returns descriptors and rejects unknown ids", () => {
   assert.throws(() => targetById("freebsd-x64"), /freebsd-x64/);
 });
 
-let hostTarget: string | undefined;
-try {
-  hostTarget = targetFor(process.platform, process.arch);
-} catch {
-  // Unsupported hosts still run targetFor() tests above.
+async function captureArgv(options: BotApiOptions): Promise<readonly string[]> {
+  let seen: readonly string[] | undefined;
+  let finish!: (code: number) => void;
+  const exited = new Promise<number>((resolve) => (finish = resolve));
+  const server = createServer(options, (flags) => {
+    seen = flags;
+    return {
+      child: { pid: 123 },
+      exited,
+      stop: () => {
+        finish(0);
+        return Promise.resolve();
+      },
+    };
+  });
+  await server.stop();
+  assert.ok(seen !== undefined, "expected launch callback to be called");
+  return seen;
 }
 
-test("resolves the installed platform binary and rejects missing ones", {
-  skip: !hostTarget,
-}, async () => {
-  const executable =
-    process.platform === "win32" ? "telegram-bot-api.exe" : "telegram-bot-api";
-  const rootDir = fs.realpathSync(
-    fs.mkdtempSync(join(tmpdir(), "bot-api-binary-")),
-  );
-  try {
-    fs.writeFileSync(
-      join(rootDir, "package.json"),
-      JSON.stringify({ type: "module" }),
-    );
-    const pkg = join(
-      rootDir,
-      "node_modules",
-      "@deerdaily",
-      `bot-api-${hostTarget}`,
-    );
-    fs.mkdirSync(join(pkg, "bin"), { recursive: true });
-    fs.writeFileSync(
-      join(pkg, "package.json"),
-      JSON.stringify({
-        name: `@deerdaily/bot-api-${hostTarget}`,
-      }),
-    );
-    const binary = join(pkg, "bin", executable);
-    fs.cpSync(new URL("./src", import.meta.url), join(rootDir, "src"), {
-      recursive: true,
-    });
-    const resolver = (await import(
-      pathToFileURL(join(rootDir, "src", "binary.ts")).href
-    )) as { resolveBinaryPath(): string };
-
-    assert.throws(
-      () => resolver.resolveBinaryPath(),
-      new RegExp(`Cannot resolve @deerdaily/bot-api-${hostTarget}`),
-    );
-    fs.writeFileSync(binary, "");
-    assert.equal(resolver.resolveBinaryPath(), binary);
-  } finally {
-    fs.rmSync(rootDir, { recursive: true, force: true });
-  }
-});
-
-test("API builds separate argv entries without quoting", () => {
+test("API builds separate argv entries without quoting", async () => {
   assert.deepEqual(
-    argumentsFor({
+    await captureArgv({
       apiId: 12,
       apiHash: "a b",
       port: 9000,
+      host: "127.0.0.2",
       local: true,
       dir: "two words",
+      tempDir: "temp dir",
       args: ["--unknown", ""],
     }),
     [
@@ -194,12 +164,47 @@ test("API builds separate argv entries without quoting", () => {
       "--http-port",
       "9000",
       "--http-ip-address",
-      "127.0.0.1",
+      "127.0.0.2",
       "--local",
       "--dir",
       "two words",
+      "--temp-dir",
+      "temp dir",
       "--unknown",
       "",
+    ],
+  );
+  assert.deepEqual(
+    await captureArgv({
+      apiId: 12,
+      apiHash: "test",
+    }),
+    [
+      "--api-id",
+      "12",
+      "--api-hash",
+      "test",
+      "--http-port",
+      "8081",
+      "--http-ip-address",
+      "127.0.0.1",
+    ],
+  );
+  assert.deepEqual(
+    await captureArgv({
+      apiId: "12",
+      apiHash: "test",
+      host: "::",
+    }),
+    [
+      "--api-id",
+      "12",
+      "--api-hash",
+      "test",
+      "--http-port",
+      "8081",
+      "--http-ip-address",
+      "::",
     ],
   );
 });
@@ -257,10 +262,6 @@ test("API rejects conflicting host and port flags in args before spawning", () =
       return true;
     };
     assert.throws(
-      () => argumentsFor({ apiId: 1, apiHash: "test", args }),
-      check,
-    );
-    assert.throws(
       () =>
         createServer({ apiId: 1, apiHash: "test", args }, () => {
           throw new Error("must not spawn");
@@ -270,7 +271,7 @@ test("API rejects conflicting host and port flags in args before spawning", () =
   }
 });
 
-test("API passes through non-conflicting similar flags in args", () => {
+test("API passes through non-conflicting similar flags in args", async () => {
   const extraArgs = [
     "--http-stat-port=8082",
     "-s8082",
@@ -283,7 +284,7 @@ test("API passes through non-conflicting similar flags in args", () => {
     "-v3",
   ];
   assert.deepEqual(
-    argumentsFor({
+    await captureArgv({
       apiId: 12,
       apiHash: "test",
       args: extraArgs,
@@ -345,10 +346,49 @@ test("ready observes listener and stop is idempotent", async () => {
   const server = await mockServer();
   try {
     assert.ok((server.pid ?? 0) > 0);
-    assert.equal(server.ready(), server.ready());
     await server.ready();
   } finally {
     await Promise.all([server.stop(), server.stop()]);
+  }
+});
+
+test("ready caches readiness across concurrent and subsequent calls", async () => {
+  let requests = 0;
+  const httpServer = createHttpServer((_req, res) => {
+    requests++;
+    res.writeHead(404, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: false, error_code: 404 }));
+  });
+  httpServer.listen(0, "127.0.0.1");
+  await once(httpServer, "listening");
+  const address = httpServer.address();
+  if (!address || typeof address === "string") {
+    throw new Error("Expected TCP address");
+  }
+  let finish!: (code: number) => void;
+  const exited = new Promise<number>((resolve) => (finish = resolve));
+  const server = createServer(
+    { apiId: 1, apiHash: "test", port: address.port, readyTimeoutMs: 1_000 },
+    () => ({
+      child: { pid: 123 },
+      exited,
+      stop: () => {
+        finish(0);
+        return Promise.resolve();
+      },
+    }),
+  );
+  try {
+    await Promise.all([server.ready(), server.ready()]);
+    await server.ready();
+    assert.equal(
+      requests,
+      1,
+      `expected cached readiness to send exactly 1 HTTP probe, got ${requests}`,
+    );
+  } finally {
+    await server.stop();
+    await closeServer(httpServer);
   }
 });
 
@@ -479,12 +519,29 @@ test("ready rejects an unrelated HTTP server on the port", async () => {
   }
 });
 
-test("ready rejects a TCP listener that accepts without replying", async () => {
+test("ready rejects a silent TCP listener within the remaining deadline", {
+  timeout: 5_000,
+}, async (t) => {
+  let accepted = 0;
   const sockets = new Set<Socket>();
   const tcpServer = createNetServer((socket) => {
+    accepted++;
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
   });
+  let server: ReturnType<typeof createServer> | undefined;
+  let closed = false;
+  const cleanup = async () => {
+    if (closed) return;
+    closed = true;
+    await server?.stop();
+    if (tcpServer.listening) {
+      await closeNetServer(tcpServer, sockets);
+    } else {
+      for (const socket of sockets) socket.destroy();
+    }
+  };
+  t.after(cleanup);
   tcpServer.listen(0, "127.0.0.1");
   await once(tcpServer, "listening");
   const address = tcpServer.address();
@@ -493,8 +550,8 @@ test("ready rejects a TCP listener that accepts without replying", async () => {
   }
   let finish!: (code: number) => void;
   const exited = new Promise<number>((resolve) => (finish = resolve));
-  const server = createServer(
-    { apiId: 1, apiHash: "test", port: address.port, readyTimeoutMs: 150 },
+  server = createServer(
+    { apiId: 1, apiHash: "test", port: address.port, readyTimeoutMs: 40 },
     () => ({
       child: { pid: 123 },
       exited,
@@ -505,10 +562,23 @@ test("ready rejects a TCP listener that accepts without replying", async () => {
     }),
   );
   try {
-    await assert.rejects(server.ready(), /did not respond/);
+    const started = performance.now();
+    await assert.rejects(server.ready(), /within 40ms/);
+    const elapsed = performance.now() - started;
+    assert.ok(
+      accepted >= 1,
+      "expected readiness probe to connect to the silent TCP listener",
+    );
+    assert.ok(
+      elapsed >= 25,
+      `ready() rejected too early before the 40ms deadline (${elapsed.toFixed(1)}ms)`,
+    );
+    assert.ok(
+      elapsed < 220,
+      `ready() overran the 40ms deadline (${elapsed.toFixed(1)}ms)`,
+    );
   } finally {
-    await server.stop();
-    await closeNetServer(tcpServer, sockets);
+    await cleanup();
   }
 });
 
@@ -957,51 +1027,133 @@ test("host exit asks the server to shut down gracefully", {
   }
 });
 
-test("readiness maps all unspecified IPv6 spellings to loopback", () => {
-  assert.equal(readinessHost(), "127.0.0.1");
-  assert.equal(readinessHost("0.0.0.0"), "127.0.0.1");
-  for (const host of [
+test("readiness probes loopback for unspecified IPv4 and IPv6 hosts", async () => {
+  const probeLoopback = async (
+    bindHost: "127.0.0.1" | "::1",
+    hosts: ReadonlyArray<string | undefined>,
+  ) => {
+    let lastHostHeader: string | undefined;
+    const httpServer = createHttpServer((req, res) => {
+      lastHostHeader = req.headers.host;
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error_code: 404 }));
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        httpServer.once("error", reject);
+        httpServer.listen(0, bindHost, () => {
+          httpServer.off("error", reject);
+          resolve();
+        });
+      });
+    } catch (error) {
+      httpServer.close();
+      const code = (error as NodeJS.ErrnoException).code;
+      if (
+        bindHost === "::1" &&
+        (code === "EADDRNOTAVAIL" || code === "EAFNOSUPPORT")
+      ) {
+        return;
+      }
+      throw error;
+    }
+    const address = httpServer.address();
+    if (!address || typeof address === "string") {
+      await closeServer(httpServer);
+      throw new Error("Expected TCP address");
+    }
+    const expectedHostHeader =
+      bindHost === "::1"
+        ? `[::1]:${address.port}`
+        : `127.0.0.1:${address.port}`;
+    try {
+      for (const host of hosts) {
+        lastHostHeader = undefined;
+        let finish!: (code: number) => void;
+        const exited = new Promise<number>((resolve) => (finish = resolve));
+        const server = createServer(
+          {
+            apiId: 1,
+            apiHash: "test",
+            host,
+            port: address.port,
+            readyTimeoutMs: 1_000,
+          },
+          () => ({
+            child: { pid: 123 },
+            exited,
+            stop: () => {
+              finish(0);
+              return Promise.resolve();
+            },
+          }),
+        );
+        try {
+          await server.ready();
+          assert.equal(
+            lastHostHeader,
+            expectedHostHeader,
+            `expected Host header ${expectedHostHeader} for host ${String(host)}`,
+          );
+        } finally {
+          await server.stop();
+        }
+      }
+    } finally {
+      await closeServer(httpServer);
+    }
+  };
+
+  await probeLoopback("127.0.0.1", [undefined, "0.0.0.0"]);
+  await probeLoopback("::1", [
     "::",
     "::0",
     "0:0:0:0:0:0:0:0",
     "0000::0000",
     "::0.0.0.0",
-  ])
-    assert.equal(readinessHost(host), "::1");
-  for (const host of ["127.0.0.2", "::1", "2001:db8::1", "localhost"]) {
-    assert.equal(readinessHost(host), host);
-  }
+  ]);
 });
 
-test("readiness caps a probe at the remaining deadline", async () => {
-  let finish!: (code: number) => void;
-  const seenTimeouts: number[] = [];
-  const exited = new Promise<number>((resolve) => (finish = resolve));
-  const server = createServer(
-    { apiId: 1, apiHash: "test", readyTimeoutMs: 50 },
-    () => ({
-      child: { pid: 123 },
-      exited,
-      stop: () => {
-        finish(0);
-        return Promise.resolve();
-      },
-    }),
-    async (_host, _port, _signal, timeout) => {
-      seenTimeouts.push(timeout);
-      await new Promise((resolve) => setTimeout(resolve, timeout + 1));
-      return false;
-    },
-  );
-  try {
-    await assert.rejects(server.ready(), /within 50ms/);
-    assert.ok(seenTimeouts.length > 0, "expected at least one readiness probe");
-    assert.ok(
-      seenTimeouts.every((timeout) => timeout > 0 && timeout <= 50),
-      `expected every probe timeout to be positive and at most 50ms, got [${seenTimeouts.join(", ")}]`,
+test("readiness timeout diagnostics format normalized and explicit hosts", async () => {
+  const cases: ReadonlyArray<{ host: string | undefined; expected: string }> = [
+    { host: undefined, expected: "http://127.0.0.1:8081/" },
+    { host: "0.0.0.0", expected: "http://127.0.0.1:8081/" },
+    { host: "::", expected: "http://[::1]:8081/" },
+    { host: "::0", expected: "http://[::1]:8081/" },
+    { host: "0:0:0:0:0:0:0:0", expected: "http://[::1]:8081/" },
+    { host: "0000::0000", expected: "http://[::1]:8081/" },
+    { host: "::0.0.0.0", expected: "http://[::1]:8081/" },
+    { host: "127.0.0.2", expected: "http://127.0.0.2:8081/" },
+    { host: "::1", expected: "http://[::1]:8081/" },
+    { host: "2001:db8::1", expected: "http://[2001:db8::1]:8081/" },
+    { host: "localhost", expected: "http://localhost:8081/" },
+  ];
+  for (const { host, expected } of cases) {
+    let finish!: (code: number) => void;
+    const exited = new Promise<number>((resolve) => (finish = resolve));
+    const server = createServer(
+      { apiId: 1, apiHash: "test", host, port: 8081, readyTimeoutMs: 0 },
+      () => ({
+        child: { pid: 123 },
+        exited,
+        stop: () => {
+          finish(0);
+          return Promise.resolve();
+        },
+      }),
     );
-  } finally {
-    await server.stop();
+    try {
+      await assert.rejects(server.ready(), (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.ok(
+          error.message.includes(expected),
+          `expected ${expected} in ${error.message}`,
+        );
+        return true;
+      });
+    } finally {
+      await server.stop();
+    }
   }
 });
 

@@ -484,7 +484,9 @@ test("a mid-bump write failure rolls back already updated files", async (t) => {
   const { root, version } = await bumpFixture();
   const before = await snapshot(root);
   const originalWrite = fs.writeFile;
+  let writes = 0;
   let failed = false;
+  let midBumpSnapshot: string[] | undefined;
   t.mock.method(
     fs,
     "writeFile",
@@ -493,11 +495,10 @@ test("a mid-bump write failure rolls back already updated files", async (t) => {
       data: Parameters<typeof fs.writeFile>[1],
       options?: Parameters<typeof fs.writeFile>[2],
     ) => {
-      if (
-        String(path) === join(root, "packages/launcher/package.json") &&
-        !failed
-      ) {
+      writes++;
+      if (writes === 3 && !failed) {
         failed = true;
+        midBumpSnapshot = await snapshot(root);
         throw new Error("simulated disk failure");
       }
       return await originalWrite(path, data, options);
@@ -506,9 +507,26 @@ test("a mid-bump write failure rolls back already updated files", async (t) => {
   try {
     await assert.rejects(
       () => bump("b".repeat(40), version, null, root),
-      /Version bump failed/,
+      (error: unknown) => {
+        assert.ok(error instanceof AggregateError);
+        assert.match(error.message, /Version bump failed/);
+        assert.ok(error.errors[0] instanceof Error);
+        assert.match(error.errors[0].message, /simulated disk failure/);
+        return true;
+      },
     );
     assert.ok(failed);
+    assert.ok(
+      midBumpSnapshot !== undefined,
+      "Expected snapshot to be captured before simulated write failure",
+    );
+    const changedFiles = midBumpSnapshot.filter(
+      (contents, index) => contents !== before[index],
+    ).length;
+    assert.ok(
+      changedFiles >= 2,
+      `Expected at least 2 files to be written before simulated failure, got ${changedFiles}`,
+    );
     assert.deepEqual(await snapshot(root), before);
   } finally {
     t.mock.restoreAll();

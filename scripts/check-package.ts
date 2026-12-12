@@ -3,17 +3,21 @@ import {
   copyFile,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
+  realpath,
   rm,
+  symlink,
   writeFile,
 } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { buildLauncher } from "./build-npm.ts";
+import { buildLauncher, rewriteDeclarationSpecifiers } from "./build-npm.ts";
 import { expectedOptionalDependencies } from "./check-versions.ts";
-import { command } from "./command.ts";
+import { command, runCommand } from "./command.ts";
 import {
   type PackedPackage,
   readBinaryManifest,
@@ -111,8 +115,12 @@ try {
       "@deerdaily/bot-api/cli.js",
     ];
     const exportsCheckScript = [
-      'import { startBotApiServer } from "@deerdaily/bot-api";',
-      'if (typeof startBotApiServer !== "function") {',
+      'import * as mod from "@deerdaily/bot-api";',
+      "const exportedKeys = Object.keys(mod);",
+      'if (exportedKeys.length !== 1 || exportedKeys[0] !== "startBotApiServer") {',
+      '  throw new Error("Expected only startBotApiServer export, got: " + exportedKeys.join(", "));',
+      "}",
+      'if (typeof mod.startBotApiServer !== "function") {',
       '  throw new Error("Expected startBotApiServer function export");',
       "}",
       "const unexpected = [];",
@@ -133,40 +141,56 @@ try {
       ["--input-type=module", "-e", exportsCheckScript],
       { cwd: consumer },
     );
-    // Verify published declarations are self-contained without @types/node or
-    // relative .ts import specifiers (works with skipLibCheck: false).
+    // Verify published declarations have no relative .ts specifiers (TS 5.8
+    // NodeNext silently resolves them, while older TypeScript/bundlers fail).
     const packageRoot = join(consumer, "node_modules", LAUNCHER_PACKAGE);
-    const entryDeclaration = await readFile(
-      join(packageRoot, "mod.d.ts"),
-      "utf8",
+    let declarationCount = 0;
+    for (const entry of await readdir(packageRoot, {
+      recursive: true,
+      withFileTypes: true,
+    })) {
+      if (!entry.isFile() || !entry.name.endsWith(".d.ts")) continue;
+      if (
+        relative(packageRoot, entry.parentPath)
+          .split(sep)
+          .includes("node_modules")
+      ) {
+        continue;
+      }
+      declarationCount++;
+      const filePath = join(entry.parentPath, entry.name);
+      const source = await readFile(filePath, "utf8");
+      assert.equal(
+        await rewriteDeclarationSpecifiers(source),
+        source,
+        `Published declaration ${filePath} must not contain relative .ts import/export specifiers`,
+      );
+    }
+    assert.ok(
+      declarationCount > 0,
+      "Expected published package to contain at least one .d.ts file",
     );
-    assert.match(
-      entryDeclaration,
-      /from ["']\.\/src\/api\.js["']/,
-      "Published mod.d.ts should re-export from ./src/api.js",
-    );
-    assert.doesNotMatch(
-      entryDeclaration,
-      /\.ts["']/,
-      "Published mod.d.ts should not reference .ts specifiers",
-    );
-    const declaration = await readFile(
-      join(packageRoot, "src", "api.d.ts"),
-      "utf8",
-    );
-    assert.doesNotMatch(
-      declaration,
-      /\bimport\b|\bcreateServer\b|\bAbortSignal\b|\.ts["']/,
-      "Published declarations should expose only the public self-contained API",
-    );
+    // Verify published declarations are self-contained without @types/node,
+    // reject unexported/@internal symbols, and compile with skipLibCheck: false.
     await writeFile(
       join(consumer, "check-types.ts"),
       [
         'import { type BotApiOptions, type BotApiServer, startBotApiServer } from "@deerdaily/bot-api";',
+        "// @ts-expect-error internal helper must not be exported",
+        'import { createServer } from "@deerdaily/bot-api";',
+        "// @ts-expect-error internal helper must not be exported",
+        'import { argumentsFor } from "@deerdaily/bot-api";',
+        "// @ts-expect-error internal helper must not be exported",
+        'import { readinessHost } from "@deerdaily/bot-api";',
+        "// @ts-expect-error internal subpath must not be importable",
+        'import type {} from "@deerdaily/bot-api/src/api.js";',
         'const options: BotApiOptions = { apiId: 1, apiHash: "test" };',
         "const start: (options: BotApiOptions) => BotApiServer = startBotApiServer;",
         "void options;",
         "void start;",
+        "void createServer;",
+        "void argumentsFor;",
+        "void readinessHost;",
         "",
       ].join("\n"),
     );
@@ -207,8 +231,74 @@ try {
       },
     );
     assert.equal(shimOutput.trim(), "shim-ok");
+    if (hostTarget) {
+      const targetInfo = targetById(hostTarget);
+      // Verify missing binary rejection when TELEGRAM_BOT_API_BINARY is unset.
+      const missingResult = await runCommand(
+        "npm",
+        ["exec", "--no", "--", "bot-api", "--help"],
+        {
+          cwd: consumer,
+          env: {
+            ...npmEnv,
+            TELEGRAM_BOT_API_BINARY: undefined,
+            NODE_PATH: undefined,
+          },
+        },
+      );
+      assert.notEqual(
+        missingResult.code,
+        0,
+        "Expected bot-api to fail when platform binary is missing",
+      );
+      assert.ok(
+        missingResult.stderr.includes(
+          `Cannot resolve ${targetInfo.packageName}`,
+        ),
+        `Expected missing binary error naming ${targetInfo.packageName}, got:\n${missingResult.stderr}`,
+      );
+      // Verify resolved platform package binary is executed when present,
+      // regardless of whether npm hoisted or nested the optional dependency.
+      const requireFromLauncher = createRequire(
+        join(packageRoot, "package.json"),
+      );
+      const manifestPath = requireFromLauncher.resolve(
+        `${targetInfo.packageName}/package.json`,
+      );
+      const relativeManifest = relative(
+        await realpath(consumer),
+        await realpath(manifestPath),
+      );
+      assert.ok(
+        relativeManifest &&
+          !relativeManifest.startsWith("..") &&
+          !isAbsolute(relativeManifest),
+        `Expected resolved platform package inside consumer directory, got ${manifestPath}`,
+      );
+      const binDir = join(dirname(manifestPath), "bin");
+      await mkdir(binDir, { recursive: true });
+      const binPath = join(binDir, targetInfo.binaryName);
+      if (process.platform === "win32") {
+        await copyFile(process.execPath, binPath);
+      } else {
+        await symlink(process.execPath, binPath);
+      }
+      const resolvedOutput = await command(
+        "npm",
+        ["exec", "--no", "--", "bot-api", "-e", 'console.log("resolved-ok")'],
+        {
+          cwd: consumer,
+          env: {
+            ...npmEnv,
+            TELEGRAM_BOT_API_BINARY: undefined,
+            NODE_PATH: undefined,
+          },
+        },
+      );
+      assert.equal(resolvedOutput.trim(), "resolved-ok");
+    }
     console.log(
-      `Validated npm package install, exports, bin shim, and optional dependency filtering for ${
+      `Validated npm package install, exports, binary resolution, bin shim, and optional dependency filtering for ${
         hostTarget ??
         `${process.platform}-${process.arch} (unsupported native target)`
       }`,

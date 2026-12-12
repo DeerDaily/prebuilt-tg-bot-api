@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
 import {
@@ -667,7 +667,11 @@ test("readiness and stop preserve deterministic first-cause error ordering and l
   }
 });
 
-test("missing executable rejects ready() and stop() cleanly through public API", async () => {
+test("missing executable rejects ready() and stop() cleanly through public API", async (t) => {
+  // Never pass a failed spawn to a native signal API, even on regression.
+  const childKill = t.mock.method(ChildProcess.prototype, "kill", () => false);
+  const processKill = t.mock.method(process, "kill", () => true);
+
   // Spawn fails before stop -> both ready() and stop() surface Unable to start.
   const serverA = withBinaryOverride(missingBinary, () =>
     startBotApiServer({ apiId: 1, apiHash: "test", readyTimeoutMs: 5_000 }),
@@ -682,8 +686,11 @@ test("missing executable rejects ready() and stop() cleanly through public API",
   );
   assert.equal(serverB.pid, undefined);
   const readyB = assert.rejects(serverB.ready(), /stopped before readiness/);
-  await assert.rejects(serverB.stop(), /Unable to start/);
-  await readyB;
+  const stopping = serverB.stop();
+  assert.equal(serverB.stop(), stopping);
+  await Promise.all([readyB, assert.rejects(stopping, /Unable to start/)]);
+  assert.equal(childKill.mock.callCount(), 0);
+  assert.equal(processKill.mock.callCount(), 0);
 });
 
 test("stop escalates once to SIGKILL across concurrent and repeated calls when SIGTERM is ignored", {

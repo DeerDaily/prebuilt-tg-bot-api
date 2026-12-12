@@ -78,7 +78,11 @@ export function spawnServer(
       shell: false,
       detached,
     });
-    pid = child.pid;
+    const id = child.pid;
+    pid =
+      id !== undefined && Number.isInteger(id) && id > 0 && id <= 0x7fff_ffff
+        ? id
+        : undefined;
     wait = new Promise((resolve, reject) => {
       child.once("error", reject);
       child.once("exit", (code, signal) =>
@@ -86,10 +90,12 @@ export function spawnServer(
       );
     });
     kill = (signal) => {
+      // A failed spawn can still have a native handle on Node 22. Never signal it.
+      if (pid === undefined) return;
       // On POSIX, signal the child PID directly instead of child.kill() so
       // Deno's ChildProcess shim does not prematurely record signalCode and
       // mask a graceful exit code 0 as 128 + signal.
-      if (!windows && pid !== undefined) {
+      if (!windows) {
         process.kill(pid, signal);
       } else {
         child.kill(signal);
@@ -178,7 +184,7 @@ export function spawnServer(
     exited,
     stop() {
       shutdown ??= (async () => {
-        if (state === "exited") {
+        if (state === "exited" || pid === undefined) {
           await exited;
           return;
         }

@@ -308,8 +308,14 @@ export async function assertCliGroupSignal(
       "Server should run in its own process group",
     );
     const signaledAt = performance.now();
-    assert.ok(launcher.pid);
-    process.kill(-launcher.pid, signal);
+    const pgid = launcher.pid;
+    assert.ok(
+      pgid !== undefined &&
+        Number.isSafeInteger(pgid) &&
+        pgid > 1 &&
+        pgid <= 0x7fff_ffff,
+    );
+    process.kill(-pgid, signal);
     assert.equal(await output.next(), `graceful ${signal}`);
     const exitStatus = await statusWithin(
       statusPromise,

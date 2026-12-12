@@ -12,7 +12,7 @@ import {
 } from "./manifests.ts";
 import { installFromTestRegistry, testRegistry } from "./registry.ts";
 import { PACKAGES_DIR } from "./release.ts";
-import { LAUNCHER_PACKAGE, targetById } from "./targets.ts";
+import { hostSmokeTarget, LAUNCHER_PACKAGE } from "./targets.ts";
 
 async function help(
   program: string,
@@ -30,9 +30,7 @@ async function help(
 if (process.env.CI !== "true") {
   throw new Error("Native smoke tests are CI-only");
 }
-const targetEnv = process.env.BOT_API_TEST_TARGET;
-assert.ok(targetEnv, "BOT_API_TEST_TARGET must be set");
-const target = targetById(targetEnv);
+const target = hostSmokeTarget();
 const pin = await readUpstreamPin("upstream.json");
 const launcher = await readSourceLauncherManifest(
   "packages/launcher/package.json",
@@ -45,7 +43,7 @@ const registry = await testRegistry(packages, PACKAGES_DIR, (name) =>
 const root = await mkdtemp(join(tmpdir(), `bot-api-smoke-${target.id}-`));
 try {
   const directory = join(root, "consumer");
-  const { env } = await installFromTestRegistry(registry, {
+  const env = await installFromTestRegistry(registry, {
     directory,
     packageSpec: `${LAUNCHER_PACKAGE}@${launcher.version}`,
     cacheDir: join(root, "npm-cache"),
@@ -59,8 +57,7 @@ try {
   await help(process.execPath, [installed, "--help"], {
     env: { ...env, TELEGRAM_BOT_API_BINARY: undefined },
   });
-  // Serve HTTP from the installed package without TELEGRAM_BOT_API_BINARY;
-  // TELEGRAM_API_* secrets, when present, are inherited and add a credentialed request.
+  // Serve HTTP from the installed package without TELEGRAM_BOT_API_BINARY.
   const httpSmokeUrl = pathToFileURL(resolve("scripts/http-smoke.ts")).href;
   const smokeScript = join(directory, "smoke-http.mjs");
   await writeFile(

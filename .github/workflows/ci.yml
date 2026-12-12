@@ -46,10 +46,13 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm install --global npm@12
+      - name: Verify pre-install CI scripts import without dependencies
+        if: runner.os == 'Linux'
+        run: node --input-type=module -e 'await import("./scripts/upstream-watch.ts"); await import("./scripts/stage-binaries.ts")'
       - run: npm ci --ignore-scripts
       - run: npm run verify
       - name: Validate npm package against unpublished dependency fixtures
-        run: npm run check-package
+        run: node scripts/check-package.ts --no-build
       - name: Set up Deno
         uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         with:

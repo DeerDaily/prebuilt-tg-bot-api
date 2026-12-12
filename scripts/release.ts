@@ -38,15 +38,27 @@ export type LookupResult =
   | { status: "absent" }
   | { status: "live"; data: PublicVersion };
 
+export type StageWriter = (
+  tarballPath: string,
+  pkg: Pick<PackageRecord, "version">,
+) => Promise<string>;
+
+export type StageMode =
+  | { readonly dryRun: true; readonly stage?: never }
+  | { readonly dryRun: false; readonly stage: StageWriter };
+
 export type StageOutcome =
   | { pkg: PackageRecord; status: "staged"; stageId: string }
-  | { pkg: PackageRecord; status: "live" | "dry-run"; detail: string }
+  | { pkg: PackageRecord; status: "live"; detail: string }
+  | { pkg: PackageRecord; status: "dry-run"; detail: string }
   | {
       pkg: PackageRecord;
       status: "pending-conflict" | "error";
       detail: string;
       error: Error;
     };
+
+export type AbsentStageOutcome = Exclude<StageOutcome, { status: "live" }>;
 
 export interface GitHubReleaseAsset {
   name: string;
@@ -158,7 +170,7 @@ export function isPendingStageConflict(error: unknown): boolean {
       break;
     }
   }
-  return /\b409\b|\bE409\b|already\s+(?:staged|reserved|exists)|pending\s+stage|staged\s+(?:package|version)\s+.*conflict|cannot\s+publish\s+over/i.test(
+  return /\bE409\b|\bHTTP\s+409\b|\bstatus(?:\s+code)?\s*[:=]?\s*409\b|already\s+(?:staged|reserved)|pending\s+stage|staged\s+(?:package|version)\s+.*conflict/i.test(
     parts.join("\n"),
   );
 }
@@ -199,48 +211,62 @@ export function readStagedTarball(
   return readFile(join(packagesDir, pkg.filename));
 }
 
-function stageTarball(
-  pkg: Pick<PackageRecord, "filename" | "version">,
-  packagesDir = PACKAGES_DIR,
+export function createNpmStageWriter(
   run: CommandRunner = command,
-): Promise<string> {
-  return run("npm", [
-    "stage",
-    "publish",
-    join(packagesDir, pkg.filename),
-    "--registry",
-    registry,
-    "--access",
-    "public",
-    "--provenance",
-    "--ignore-scripts",
-    "--tag",
-    distTagFor(pkg.version),
-    "--json",
-  ]);
+): StageWriter {
+  return (tarballPath, pkg) =>
+    run("npm", [
+      "stage",
+      "publish",
+      tarballPath,
+      "--registry",
+      registry,
+      "--access",
+      "public",
+      "--provenance",
+      "--ignore-scripts",
+      "--tag",
+      distTagFor(pkg.version),
+      "--json",
+    ]);
+}
+
+export function createStageMode(
+  dryRun: boolean,
+  run: CommandRunner = command,
+): StageMode {
+  return dryRun
+    ? { dryRun: true }
+    : { dryRun: false, stage: createNpmStageWriter(run) };
 }
 
 /**
- * Verify tarball bytes immediately before staging and classify pending-stage
- * conflicts ONLY around the npm stage command itself (never on local verify,
- * receipt, or summary failures).
+ * Stage one confirmed-absent package, or record its dry-run action without a
+ * writer. Verifies tarball bytes immediately before writing and classifies
+ * pending-stage conflicts ONLY around the stage writer call itself.
  */
-export async function executePackageStage(
+export async function stageAbsentPackage(
   pkg: PackageRecord,
-  io: {
+  io: StageMode & {
     runUrl?: string;
     packagesDir?: string;
     readTarball?: (pkg: PackageRecord) => Promise<Uint8Array>;
-    run?: CommandRunner;
   },
-): Promise<StageOutcome> {
-  const readTarball =
-    io.readTarball ?? ((item) => readStagedTarball(item, io.packagesDir));
+): Promise<AbsentStageOutcome> {
+  if (io.dryRun) {
+    return {
+      pkg,
+      status: "dry-run",
+      detail: `would stage (--tag ${distTagFor(pkg.version)})`,
+    };
+  }
+  const tarballPath = join(io.packagesDir ?? PACKAGES_DIR, pkg.filename);
+  const readTarball = io.readTarball ?? (() => readFile(tarballPath));
   try {
     verifyTarball(pkg, await readTarball(pkg));
     let output: string;
     try {
-      output = await stageTarball(pkg, io.packagesDir, io.run);
+      output = await io.stage(tarballPath, pkg);
     } catch (cause) {
       if (isPendingStageConflict(cause)) {
         const message = formatPendingStageConflict(pkg, io.runUrl);
@@ -265,19 +291,24 @@ export async function executePackageStage(
   }
 }
 
+export type BinaryBatchIo = StageMode & {
+  runUrl?: string;
+  packagesDir?: string;
+  lookup?: (
+    pkg: Pick<PackageRecord, "name" | "version">,
+  ) => Promise<LookupResult>;
+  readTarball?: (pkg: PackageRecord) => Promise<Uint8Array>;
+  writeSummary?: (
+    outcomes: StageOutcome[],
+    notes?: string[],
+  ) => void | Promise<void>;
+};
+
 export async function stageBinaryBatch(
   packages: readonly PackageRecord[],
   expectedVersion: string,
-  io: {
-    dryRun: boolean;
-    runUrl?: string;
-    packagesDir?: string;
-    lookup?: (pkg: PackageRecord) => Promise<LookupResult>;
-    readTarball?: (pkg: PackageRecord) => Promise<Uint8Array>;
-    run?: CommandRunner;
-    onOutcome?: (outcomes: StageOutcome[]) => void | Promise<void>;
-  },
-): Promise<{ outcomes: StageOutcome[]; error?: Error }> {
+  io: BinaryBatchIo,
+): Promise<StageOutcome[]> {
   distTagFor(expectedVersion);
   const expectedPairs = TARGETS.map(
     (target) => `${target.packageName}@${expectedVersion}`,
@@ -296,9 +327,18 @@ export async function stageBinaryBatch(
 
   const lookup = io.lookup ?? lookupPublicVersion;
   const outcomes: StageOutcome[] = [];
-  const record = async (outcome: StageOutcome) => {
+  const record = async (outcome: StageOutcome, notes?: string[]) => {
     outcomes.push(outcome);
-    await io.onOutcome?.([...outcomes]);
+    await io.writeSummary?.([...outcomes], notes);
+  };
+  const fail = async (
+    outcome: Extract<StageOutcome, { error: Error }>,
+  ): Promise<Error> => {
+    await record(outcome, [
+      `Staging stopped: ${outcome.error.message}`,
+      "Skipped GitHub draft release updates because not all packages were staged/verified.",
+    ]);
+    return outcome.error;
   };
 
   for (const pkg of packages) {
@@ -307,8 +347,7 @@ export async function stageBinaryBatch(
       existing = await lookup(pkg);
     } catch (cause) {
       const error = asError(cause);
-      await record({ pkg, status: "error", detail: error.message, error });
-      return { outcomes, error };
+      throw await fail({ pkg, status: "error", detail: error.message, error });
     }
     if (existing.status === "live") {
       if (existing.data.dist.integrity === pkg.integrity) {
@@ -322,24 +361,15 @@ export async function stageBinaryBatch(
       const error = new Error(
         `${pkg.name}@${pkg.version} is already live on npm with different bytes; use a new version`,
       );
-      await record({ pkg, status: "error", detail: error.message, error });
-      return { outcomes, error };
+      throw await fail({ pkg, status: "error", detail: error.message, error });
     }
-    if (io.dryRun) {
-      await record({
-        pkg,
-        status: "dry-run",
-        detail: `would stage (--tag ${distTagFor(pkg.version)})`,
-      });
-      continue;
-    }
-    const outcome = await executePackageStage(pkg, io);
-    await record(outcome);
+    const outcome = await stageAbsentPackage(pkg, io);
     if (outcome.status === "error" || outcome.status === "pending-conflict") {
-      return { outcomes, error: outcome.error };
+      throw await fail(outcome);
     }
+    await record(outcome);
   }
-  return { outcomes };
+  return outcomes;
 }
 
 export function formatStageSummary(options: {

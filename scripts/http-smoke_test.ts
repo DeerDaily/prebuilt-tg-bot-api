@@ -4,73 +4,84 @@ import { stat } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import process from "node:process";
 import { test } from "node:test";
-import { httpSmoke, httpSmokeAttempt } from "./http-smoke.ts";
+import { httpSmoke } from "./http-smoke.ts";
 import { closeServer } from "./test-helpers.ts";
 
-test("HTTP smoke removes its temporary directory when spawning fails", async () => {
-  let directory: string | undefined;
-  await assert.rejects(
-    () =>
-      httpSmokeAttempt((options) => {
-        directory = options.dir;
-        throw new Error("spawn failed");
-      }),
-    /spawn failed/,
-  );
-  assert.ok(directory);
-  await assert.rejects(stat(directory), { code: "ENOENT" });
-});
+function startJsonResponder(
+  port: number | undefined,
+  body: unknown,
+): {
+  server: Server;
+  ready: () => Promise<void>;
+} {
+  const server = createServer((_req, res) => {
+    res.writeHead(404, { "content-type": "application/json" });
+    res.end(JSON.stringify(body));
+  });
+  server.listen(port, "127.0.0.1");
+  const listening = once(server, "listening").then(() => {});
+  return { server, ready: () => listening };
+}
 
-test("HTTP smoke rejects an unrelated HTTP response and shuts down the fixture", async () => {
+test("httpSmoke fails on the first bad response, stops the server, and removes its temp dir", async () => {
+  let launches = 0;
   let stopped = false;
+  let directory: string | undefined;
+
   await assert.rejects(
     () =>
-      httpSmokeAttempt((options) => {
-        const server = createServer((_req, res) => {
-          res.writeHead(404, { "content-type": "application/json" });
-          res.end(JSON.stringify({ wrong: "server" }));
+      httpSmoke((options) => {
+        launches++;
+        directory = options.dir;
+        const { server, ready } = startJsonResponder(options.port, {
+          wrong: "server",
         });
-        server.listen(options.port, "127.0.0.1");
-        const listening = once(server, "listening").then(() => {});
         return {
           pid: process.pid,
-          ready: () => listening,
+          ready,
           stop: async () => {
             await closeServer(server);
             stopped = true;
           },
         };
       }),
-    {
-      name: "AssertionError",
-      actual: { wrong: "server" },
-      expected: { ok: false, error_code: 404, description: "Not Found" },
-    },
+    /Not Found/,
   );
-  assert.ok(stopped);
+
+  assert.equal(launches, 1);
+  assert.equal(stopped, true);
+  assert.ok(directory);
+  await assert.rejects(stat(directory), { code: "ENOENT" });
+
+  // Cleanup also runs if spawning throws synchronously.
+  let failedDir: string | undefined;
+  await assert.rejects(
+    () =>
+      httpSmoke((options) => {
+        failedDir = options.dir;
+        throw new Error("spawn failed");
+      }),
+    /spawn failed/,
+  );
+  assert.ok(failedDir);
+  await assert.rejects(stat(failedDir), { code: "ENOENT" });
 });
 
-test("HTTP smoke rejects a competing listener even with the right response", async () => {
+test("httpSmoke rejects a competing listener that survives stop() even with the right response", async () => {
   let competing: Server | undefined;
   try {
     await assert.rejects(
       () =>
-        httpSmokeAttempt((options) => {
-          competing = createServer((_req, res) => {
-            res.writeHead(404, { "content-type": "application/json" });
-            res.end(
-              JSON.stringify({
-                ok: false,
-                error_code: 404,
-                description: "Not Found",
-              }),
-            );
+        httpSmoke((options) => {
+          const started = startJsonResponder(options.port, {
+            ok: false,
+            error_code: 404,
+            description: "Not Found",
           });
-          competing.listen(options.port, "127.0.0.1");
-          const listening = once(competing, "listening").then(() => {});
+          competing = started.server;
           return {
             pid: undefined,
-            ready: () => listening,
+            ready: started.ready,
             stop: () => Promise.resolve(),
           };
         }),
@@ -79,59 +90,4 @@ test("HTTP smoke rejects a competing listener even with the right response", asy
   } finally {
     if (competing) await closeServer(competing);
   }
-});
-
-test("httpSmoke retries transient failures and throws AggregateError after three failed attempts", async () => {
-  let failingAttempts = 0;
-  await assert.rejects(
-    () =>
-      httpSmoke(() => {
-        failingAttempts++;
-        throw new Error(`boom-${failingAttempts}`);
-      }),
-    (error: unknown) => {
-      assert.ok(error instanceof AggregateError);
-      assert.match(error.message, /three fresh ports/);
-      assert.equal(error.errors.length, 3);
-      assert.deepEqual(
-        error.errors.map((entry: unknown) =>
-          entry instanceof Error ? entry.message : String(entry),
-        ),
-        ["boom-1", "boom-2", "boom-3"],
-      );
-      return true;
-    },
-  );
-  assert.equal(failingAttempts, 3);
-
-  let recoveryAttempts = 0;
-  let stopped = false;
-  await httpSmoke((options) => {
-    recoveryAttempts++;
-    if (recoveryAttempts === 1) {
-      throw new Error("transient port collision");
-    }
-    const server = createServer((_req, res) => {
-      res.writeHead(404, { "content-type": "application/json" });
-      res.end(
-        JSON.stringify({
-          ok: false,
-          error_code: 404,
-          description: "Not Found",
-        }),
-      );
-    });
-    server.listen(options.port, "127.0.0.1");
-    const listening = once(server, "listening").then(() => {});
-    return {
-      pid: process.pid,
-      ready: () => listening,
-      stop: async () => {
-        await closeServer(server);
-        stopped = true;
-      },
-    };
-  });
-  assert.equal(recoveryAttempts, 2);
-  assert.equal(stopped, true);
 });

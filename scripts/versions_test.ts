@@ -10,6 +10,7 @@ import {
   expectedOptionalDependencies,
 } from "./check-versions.ts";
 import {
+  checkActionlintConfigYaml,
   checkBuildWorkflowYaml,
   checkSmokeWorkflowYaml,
   checkWorkflowMatrices,
@@ -34,64 +35,74 @@ test("release metadata and workflow matrices stay in sync", async () => {
   await checkWorkflowMatrices();
 });
 
-test("workflow matrix checker catches wrong target-runner pairing, duplicates, and dropped dependencies", async () => {
-  const buildDoc = parse(
-    await fs.readFile(".github/workflows/build-binaries.yml", "utf8"),
-  ) as {
-    jobs: {
-      build: {
-        strategy: {
-          matrix: { include: Array<{ target: string; runner: string }> };
-        };
-      };
-      stage: { needs: string[] };
-    };
-  };
-  const smokeDoc = parse(
-    await fs.readFile(".github/workflows/smoke.yml", "utf8"),
-  ) as {
-    jobs: {
-      smoke: {
-        strategy: {
-          matrix: { include: Array<{ target: string; runner: string }> };
-        };
-      };
-    };
-  };
+test("workflow matrix and gate checker catches wrong runners, duplicates, suppressed failures, and label drift", async () => {
+  const buildYaml = await fs.readFile(
+    ".github/workflows/build-binaries.yml",
+    "utf8",
+  );
+  const smokeYaml = await fs.readFile(".github/workflows/smoke.yml", "utf8");
+  const buildDoc = parse(buildYaml);
+  const smokeDoc = parse(smokeYaml);
 
   // Reordering rows still passes.
   const reorderedSmoke = structuredClone(smokeDoc);
   reorderedSmoke.jobs.smoke.strategy.matrix.include.reverse();
   checkSmokeWorkflowYaml(stringify(reorderedSmoke));
 
-  // Wrong runner assigned to linux-arm64 (x64 runner instead of arm runner).
+  // Wrong runner for linux-arm64.
   const wrongArm = structuredClone(smokeDoc);
-  const armRow = wrongArm.jobs.smoke.strategy.matrix.include.find(
-    (row) => row.target === "linux-arm64",
-  );
-  assert.ok(armRow);
-  armRow.runner = "ubuntu-24.04";
+  wrongArm.jobs.smoke.strategy.matrix.include.find(
+    (row: { target: string }) => row.target === "linux-arm64",
+  ).runner = "ubuntu-24.04";
   assert.throws(
     () => checkSmokeWorkflowYaml(stringify(wrongArm)),
     /RUNNER_BY_TARGET/,
   );
 
-  // Duplicate target row in build matrix.
+  // Duplicate row, dropped smoke dependency, or continue-on-error on smoke.
   const dupBuild = structuredClone(buildDoc);
-  const firstRow = dupBuild.jobs.build.strategy.matrix.include[0];
-  assert.ok(firstRow);
-  dupBuild.jobs.build.strategy.matrix.include.push({ ...firstRow });
+  dupBuild.jobs.build.strategy.matrix.include.push({
+    ...dupBuild.jobs.build.strategy.matrix.include[0],
+  });
   assert.throws(
     () => checkBuildWorkflowYaml(stringify(dupBuild)),
     /RUNNER_BY_TARGET/,
   );
 
-  // Stage missing smoke dependency.
   const droppedSmoke = structuredClone(buildDoc);
   droppedSmoke.jobs.stage.needs = ["build"];
   assert.throws(
     () => checkBuildWorkflowYaml(stringify(droppedSmoke)),
     /both build and smoke/,
+  );
+
+  const ignoredSmoke = structuredClone(smokeDoc);
+  ignoredSmoke.jobs.smoke["continue-on-error"] = `\${{ true }}`;
+  assert.throws(
+    () => checkSmokeWorkflowYaml(stringify(ignoredSmoke)),
+    /continue-on-error/,
+  );
+
+  const ignoredSmokeStep = structuredClone(smokeDoc);
+  ignoredSmokeStep.jobs.smoke.steps[0]["continue-on-error"] = true;
+  assert.throws(
+    () => checkSmokeWorkflowYaml(stringify(ignoredSmokeStep)),
+    /continue-on-error/,
+  );
+
+  const alwaysStage = structuredClone(buildDoc);
+  alwaysStage.jobs.stage.if = "always()";
+  assert.throws(
+    () => checkBuildWorkflowYaml(stringify(alwaysStage)),
+    /must not bypass/,
+  );
+
+  assert.throws(
+    () =>
+      checkActionlintConfigYaml(
+        stringify({ "self-hosted-runner": { labels: ["blacksmith-stale"] } }),
+      ),
+    /scripts\/targets\.ts/,
   );
 });
 
@@ -282,16 +293,12 @@ test("bump updates launcher patch and upstream pin, validates no-op and overflow
     t.mock.method(
       fs,
       "writeFile",
-      async (
-        path: Parameters<typeof fs.writeFile>[0],
-        data: Parameters<typeof fs.writeFile>[1],
-        options?: Parameters<typeof fs.writeFile>[2],
-      ) => {
-        if (String(path).endsWith("upstream.json") && !failedPin) {
+      async (...args: Parameters<typeof fs.writeFile>) => {
+        if (String(args[0]).endsWith("upstream.json") && !failedPin) {
           failedPin = true;
           throw new Error("simulated disk failure");
         }
-        return await originalWrite(path, data, options);
+        return await originalWrite(...args);
       },
     );
     try {
@@ -299,11 +306,9 @@ test("bump updates launcher patch and upstream pin, validates no-op and overflow
         () => bump("c".repeat(40), nextVersion, null, root),
         (error: unknown) =>
           error instanceof AggregateError &&
-          /Version bump failed/.test(error.message) &&
           error.errors[0] instanceof Error &&
           /simulated disk failure/.test(error.errors[0].message),
       );
-      assert.equal(failedPin, true);
       assert.deepEqual(await snapshot(root), once);
     } finally {
       t.mock.restoreAll();

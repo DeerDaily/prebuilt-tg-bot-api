@@ -76,9 +76,9 @@ GitHub Actions. The matrix checks startup and package selection across all four
 supported platform packages, and verifies Linux package installation and
 startup with native Node under Alpine.
 
-Optional credentials enable HTTP smoke tests. These checks do not establish
-clean-machine HTTPS trust, sustained-load behavior, or compatibility with every
-enterprise DNS configuration. Follow-up coverage is tracked in [KIV.md](KIV.md).
+These checks do not establish clean-machine HTTPS trust, sustained-load
+behavior, or compatibility with every enterprise DNS configuration. Follow-up
+coverage is tracked in [KIV.md](KIV.md).
 
 ## Version changes and releases
 

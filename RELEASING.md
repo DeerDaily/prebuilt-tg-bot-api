@@ -68,9 +68,7 @@ Use Node 24 and npm 12 after an interactive `npm login` with account 2FA:
 > The first approved functional versions replace `latest`.
 
 No publishing credentials are needed for ordinary CI or native smoke tests
-(which use a temporary loopback registry). Optional `TELEGRAM_API_ID` and
-`TELEGRAM_API_HASH` secrets add credentialed `getMe` coverage in native HTTP
-smoke tests.
+(which use a temporary loopback registry).
 
 References: [npm staged publishing](https://docs.npmjs.com/staged-publishing/),
 [npm trusted publishers](https://docs.npmjs.com/trusted-publishers/).
@@ -162,7 +160,7 @@ is guarded with `if: github.ref == 'refs/heads/main'`:
 Pipeline behavior:
 
 1. Runs `npm ci --ignore-scripts`, `npm run verify`,
-   `npm run check-package`, `node scripts/deno-launcher-test.ts`, and
+   `node scripts/check-package.ts --no-build`, `node scripts/deno-launcher-test.ts`, and
    `npm run build:launcher`.
 2. Packs `@deerdaily/bot-api` and checks its status on npm:
    - **Already live:** exits cleanly (`0`) as a no-op with a summary note (so
@@ -223,8 +221,8 @@ baseline can evolve; these are repeatable CI recipes, not a claim of
 byte-for-byte reproducibility. Use a rebuild version (`-build.N`) if those
 environments change the shipped bytes.
 
-Smoke tests verify exit code zero, upstream help text on its original output
-stream, the server's HTTP `404` JSON response (`{ ok: false, error_code: 404 }`),
-listener release after `stop()`, Deno `npm:` CLI and `startBotApiServer()`
-execution with `--no-prompt` and `TELEGRAM_BOT_API_BINARY` unset, and Alpine
-Node installation for Linux targets.
+Smoke tests verify exit code zero, upstream help text, the server's HTTP `404`
+JSON response (`{ ok: false, error_code: 404 }`), listener release after
+`stop()`, Deno `npm:` CLI and `startBotApiServer()` execution with `--no-prompt`
+and `TELEGRAM_BOT_API_BINARY` unset, and Alpine Node installation for Linux
+targets.

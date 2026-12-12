@@ -79,12 +79,6 @@ export async function testRegistry(
   };
 }
 
-export interface InstalledFromTestRegistry {
-  npmrc: string;
-  registryUrl: string;
-  env: Record<string, string>;
-}
-
 /**
  * Configures a consumer directory against a loopback test registry and runs an
  * isolated `npm install --ignore-scripts --no-audit --no-fund`.
@@ -96,7 +90,7 @@ export async function installFromTestRegistry(
     packageSpec: string;
     cacheDir: string;
   },
-): Promise<InstalledFromTestRegistry> {
+): Promise<Record<string, string>> {
   await mkdir(options.directory, { recursive: true });
   const registryUrl = `http://127.0.0.1:${registry.port}/`;
   const npmrc = join(options.directory, ".npmrc");
@@ -124,7 +118,7 @@ export async function installFromTestRegistry(
     ],
     { cwd: options.directory, env },
   );
-  return { npmrc, registryUrl, env };
+  return env;
 }
 
 /**

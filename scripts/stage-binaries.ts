@@ -7,6 +7,7 @@ import { command, isMain } from "./command.ts";
 import { readUpstreamPin } from "./manifests.ts";
 import {
   assertMainReleaseContext,
+  createStageMode,
   type GitHubRelease,
   planDraftRelease,
   repository,
@@ -124,22 +125,15 @@ async function main(): Promise<void> {
     assets[entry.name] = createHash("sha256").update(bytes).digest("hex");
   }
 
-  const result = await stageBinaryBatch(packages, upstream.version, {
-    dryRun,
+  const mode = createStageMode(dryRun);
+  const outcomes = await stageBinaryBatch(packages, upstream.version, {
+    ...mode,
     runUrl,
-    onOutcome: writeSummary,
+    writeSummary,
   });
 
-  if (result.error) {
-    await writeSummary(result.outcomes, [
-      `Staging stopped: ${result.error.message}`,
-      "Skipped GitHub draft release updates because not all packages were staged/verified.",
-    ]);
-    throw result.error;
-  }
-
-  if (dryRun) {
-    await writeSummary(result.outcomes, [
+  if (mode.dryRun) {
+    await writeSummary(outcomes, [
       "Dry run: skipped both npm staging and GitHub draft release writes.",
     ]);
     console.log("Dry run complete: verified assembled binaries and tarballs.");
@@ -155,13 +149,11 @@ async function main(): Promise<void> {
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    await writeSummary(result.outcomes, [
-      `GitHub draft release failed: ${message}`,
-    ]);
+    await writeSummary(outcomes, [`GitHub draft release failed: ${message}`]);
     throw error;
   }
 
-  await writeSummary(result.outcomes, [
+  await writeSummary(outcomes, [
     `Draft GitHub Release \`binaries-v${upstream.version}\`: ${draftUrl}`,
     "After approving all four binary packages on npm with 2FA, publish the draft GitHub Release and trigger or re-run `publish-launcher.yml`.",
   ]);

@@ -2,65 +2,79 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parse } from "yaml";
-import { isMain } from "./command.ts";
 import { RUNNER_BY_TARGET, TARGETS } from "./targets.ts";
 
-type RecordObject = Record<string, unknown>;
-
-function asRecord(value: unknown, label: string): RecordObject {
-  assert.ok(
-    typeof value === "object" && value !== null && !Array.isArray(value),
-    `${label}: expected a YAML mapping`,
-  );
-  return value as RecordObject;
+interface WorkflowStep {
+  "continue-on-error"?: unknown;
 }
 
-function needsList(value: unknown, label: string): string[] {
-  if (typeof value === "string") return [value];
+interface MatrixJob {
+  "runs-on"?: unknown;
+  "continue-on-error"?: unknown;
+  if?: unknown;
+  steps?: WorkflowStep[];
+  strategy?: { matrix?: Record<string, unknown> };
+}
+
+interface WorkflowDoc {
+  jobs?: Record<
+    string,
+    MatrixJob & { uses?: unknown; needs?: string | string[] }
+  >;
+}
+
+const sortRows = (rows: ReadonlyArray<{ target: unknown; runner: unknown }>) =>
+  [...rows].sort((a, b) => String(a.target).localeCompare(String(b.target)));
+
+const needsOf = (value: string | string[] | undefined): string[] =>
+  typeof value === "string" ? [value] : Array.isArray(value) ? value : [];
+
+function assertNoFailureSuppression(value: unknown, label: string): void {
   assert.ok(
-    Array.isArray(value) && value.every((v) => typeof v === "string"),
-    `${label}: expected a job name or list of job names`,
+    value === undefined || value === false,
+    `${label} must not suppress failures with continue-on-error (${JSON.stringify(value)})`,
   );
-  return value;
 }
 
 function assertMatrixJob(
-  jobs: RecordObject,
+  doc: WorkflowDoc,
   jobName: "build" | "smoke",
   source: string,
 ): void {
-  const job = asRecord(jobs[jobName], `${source}: jobs.${jobName}`);
+  const job = doc.jobs?.[jobName];
+  assert.ok(job, `${source}: missing jobs.${jobName}`);
   const matrixRunnerExpr = `\${{ matrix.runner }}`;
   assert.equal(
     job["runs-on"],
     matrixRunnerExpr,
     `${source}: jobs.${jobName}.runs-on must bind to ${matrixRunnerExpr}`,
   );
-  const matrix = asRecord(
-    asRecord(job.strategy, `${source}: jobs.${jobName}.strategy`).matrix,
-    `${source}: jobs.${jobName}.strategy.matrix`,
+  assertNoFailureSuppression(
+    job["continue-on-error"],
+    `${source}: jobs.${jobName}`,
   );
+  for (const [i, step] of (job.steps ?? []).entries()) {
+    assertNoFailureSuppression(
+      step["continue-on-error"],
+      `${source}: jobs.${jobName}.steps[${i}]`,
+    );
+  }
+  const matrix = job.strategy?.matrix;
   assert.deepEqual(
-    Object.keys(matrix),
+    Object.keys(matrix ?? {}),
     ["include"],
     `${source}: jobs.${jobName}.strategy.matrix must declare only include`,
   );
+  const include = matrix?.include;
   assert.ok(
-    Array.isArray(matrix.include),
+    Array.isArray(include),
     `${source}: jobs.${jobName}.strategy.matrix.include must be a list`,
   );
-  const sortRows = (
-    rows: ReadonlyArray<{ target: unknown; runner: unknown }>,
-  ) =>
-    [...rows].sort((a, b) => String(a.target).localeCompare(String(b.target)));
   const actual = sortRows(
-    matrix.include.map((entry, i) => {
-      const row = asRecord(
-        entry,
-        `${source}: jobs.${jobName}.strategy.matrix.include[${i}]`,
-      );
-      return { target: row.target, runner: row.runner };
-    }),
+    include.map((row) => ({
+      target: (row as Record<string, unknown>)?.target,
+      runner: (row as Record<string, unknown>)?.runner,
+    })),
   );
   const expected = sortRows(
     TARGETS.map((target) => ({
@@ -79,42 +93,73 @@ export function checkBuildWorkflowYaml(
   yamlText: string,
   source = ".github/workflows/build-binaries.yml",
 ): void {
-  const jobs = asRecord(
-    asRecord(parse(yamlText, { uniqueKeys: true }), source).jobs,
-    `${source}: jobs`,
+  const doc = parse(yamlText, { uniqueKeys: true }) as WorkflowDoc;
+  assertMatrixJob(doc, "build", source);
+  const smoke = doc.jobs?.smoke;
+  assert.equal(smoke?.uses, "./.github/workflows/smoke.yml");
+  assertNoFailureSuppression(
+    smoke?.["continue-on-error"],
+    `${source}: jobs.smoke`,
   );
-  assertMatrixJob(jobs, "build", source);
-
-  const smoke = asRecord(jobs.smoke, `${source}: jobs.smoke`);
-  assert.equal(smoke.uses, "./.github/workflows/smoke.yml");
   assert.ok(
-    needsList(smoke.needs, `${source}: jobs.smoke.needs`).includes("build"),
+    needsOf(smoke?.needs).includes("build"),
     `${source}: jobs.smoke must depend on build`,
   );
-  const stageNeeds = needsList(
-    asRecord(jobs.stage, `${source}: jobs.stage`).needs,
-    `${source}: jobs.stage.needs`,
-  );
+  const stage = doc.jobs?.stage;
+  const stageNeeds = needsOf(stage?.needs);
   assert.ok(
     stageNeeds.includes("build") && stageNeeds.includes("smoke"),
     `${source}: jobs.stage must depend on both build and smoke`,
   );
+  if (typeof stage?.if === "string") {
+    assert.ok(
+      !/\b(?:always|failure)\s*\(/i.test(stage.if),
+      `${source}: jobs.stage.if must not bypass build/smoke success (${stage.if})`,
+    );
+  }
 }
 
 export function checkSmokeWorkflowYaml(
   yamlText: string,
   source = ".github/workflows/smoke.yml",
 ): void {
-  const jobs = asRecord(
-    asRecord(parse(yamlText, { uniqueKeys: true }), source).jobs,
-    `${source}: jobs`,
+  assertMatrixJob(
+    parse(yamlText, { uniqueKeys: true }) as WorkflowDoc,
+    "smoke",
+    source,
   );
-  assertMatrixJob(jobs, "smoke", source);
+}
+
+export function checkActionlintConfigYaml(
+  yamlText: string,
+  source = ".github/actionlint.yaml",
+): void {
+  const doc = parse(yamlText, { uniqueKeys: true }) as {
+    "self-hosted-runner"?: { labels?: unknown };
+  };
+  const labels = doc["self-hosted-runner"]?.labels;
+  assert.ok(
+    Array.isArray(labels),
+    `${source}: expected self-hosted-runner.labels list`,
+  );
+  const expected = [
+    ...new Set(
+      Object.values(RUNNER_BY_TARGET)
+        .flatMap(({ build, smoke }) => [build, smoke])
+        .filter((runner) => runner.startsWith("blacksmith-")),
+    ),
+  ].sort();
+  assert.deepEqual(
+    [...labels].sort(),
+    expected,
+    `${source}: self-hosted-runner.labels must match blacksmith-* runners in scripts/targets.ts`,
+  );
 }
 
 export async function checkWorkflowMatrices(root = "."): Promise<void> {
   const buildPath = ".github/workflows/build-binaries.yml";
   const smokePath = ".github/workflows/smoke.yml";
+  const actionlintPath = ".github/actionlint.yaml";
   checkBuildWorkflowYaml(
     await readFile(join(root, buildPath), "utf8"),
     buildPath,
@@ -123,8 +168,8 @@ export async function checkWorkflowMatrices(root = "."): Promise<void> {
     await readFile(join(root, smokePath), "utf8"),
     smokePath,
   );
-}
-
-if (isMain(import.meta)) {
-  await checkWorkflowMatrices();
+  checkActionlintConfigYaml(
+    await readFile(join(root, actionlintPath), "utf8"),
+    actionlintPath,
+  );
 }

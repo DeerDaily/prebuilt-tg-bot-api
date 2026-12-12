@@ -66,12 +66,12 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
-function runOutput(
+function spawnCapture(
   executable: string,
   argv: string[],
   options: RunCommandOptions = {},
 ): Promise<CommandResult> {
-  const streamStderr = options.streamStderr ?? true;
+  const streamStderr = options.streamStderr ?? false;
   return new Promise((resolvePromise, reject) => {
     const child = spawn(executable, argv, {
       cwd: options.cwd,
@@ -125,7 +125,10 @@ export async function windowsNpmInvocation(
       "npm-prefix.js",
     );
     if (await exists(prefixScript)) {
-      const result = await runOutput(executable, [prefixScript], { cwd });
+      const result = await spawnCapture(executable, [prefixScript], {
+        cwd,
+        streamStderr: true,
+      });
       if (result.code !== 0) {
         throw new Error("Cannot resolve npm's configured global prefix");
       }
@@ -138,28 +141,16 @@ export async function windowsNpmInvocation(
   throw new Error("Cannot locate npm on PATH");
 }
 
-/** CI helper; run npm's JavaScript entrypoint directly on Windows, without a shell. */
-async function invocation(
-  program: string,
-  args: string[],
-  cwd?: string,
-): Promise<{ executable: string; argv: string[] }> {
-  if (program === "npm" && process.platform === "win32") {
-    return await windowsNpmInvocation(args, undefined, cwd);
-  }
-  return { executable: program, argv: args };
-}
-
 export async function runCommand(
   program: string,
   args: string[],
   options: RunCommandOptions = {},
 ): Promise<CommandResult> {
-  const { executable, argv } = await invocation(program, args, options.cwd);
-  return await runOutput(executable, argv, {
-    ...options,
-    streamStderr: options.streamStderr ?? false,
-  });
+  const { executable, argv } =
+    program === "npm" && process.platform === "win32"
+      ? await windowsNpmInvocation(args, undefined, options.cwd)
+      : { executable: program, argv: args };
+  return await spawnCapture(executable, argv, options);
 }
 
 export async function command(

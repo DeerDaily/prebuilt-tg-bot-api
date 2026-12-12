@@ -5,6 +5,7 @@ import { chmod, writeFile } from "node:fs/promises";
 import type { Server as HttpServer } from "node:http";
 import { createConnection, createServer as createNetServer } from "node:net";
 import process from "node:process";
+import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
@@ -67,70 +68,48 @@ export function childStatus(child: ChildProcess): Promise<ExitStatus> {
   });
 }
 
-export function statusWithin(
-  status: Promise<ExitStatus>,
-  timeoutMs = 5_000,
-  message = `still running after ${timeoutMs}ms`,
-): Promise<ExitStatus> {
+function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  message: string,
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
-    status,
+    promise,
     new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error(message)), timeoutMs);
     }),
   ]).finally(() => clearTimeout(timer));
 }
 
+export function statusWithin(
+  status: Promise<ExitStatus>,
+  timeoutMs = 5_000,
+  message = `still running after ${timeoutMs}ms`,
+): Promise<ExitStatus> {
+  return withTimeout(status, timeoutMs, message);
+}
+
 /** Reads stdout line by line; each read fails instead of hanging. */
 export function lineReader(stream: Readable) {
-  let buffer = "";
-  let ended = false;
-  let streamError: unknown;
-  const waiters: Array<() => void> = [];
-  const wake = () => {
-    while (waiters.length) waiters.shift()?.();
-  };
   stream.setEncoding("utf8");
-  stream.on("data", (chunk: string) => {
-    buffer += chunk;
-    wake();
+  const rl = createInterface({
+    input: stream,
+    crlfDelay: Number.POSITIVE_INFINITY,
   });
-  stream.on("end", () => {
-    ended = true;
-    wake();
-  });
-  stream.on("error", (error) => {
-    streamError = error;
-    wake();
-  });
+  const iter = rl[Symbol.asyncIterator]();
   return {
     async next(timeoutMs = 5_000): Promise<string> {
-      const deadline = performance.now() + timeoutMs;
-      while (!buffer.includes("\n")) {
-        if (streamError) throw streamError;
-        if (ended) throw new Error("output ended");
-        const remaining = deadline - performance.now();
-        if (remaining <= 0) throw new Error(`no output within ${timeoutMs}ms`);
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        await new Promise<void>((resolve, reject) => {
-          const onWake = () => {
-            clearTimeout(timer);
-            resolve();
-          };
-          waiters.push(onWake);
-          timer = setTimeout(() => {
-            const index = waiters.indexOf(onWake);
-            if (index >= 0) waiters.splice(index, 1);
-            reject(new Error(`no output within ${timeoutMs}ms`));
-          }, remaining);
-        });
-      }
-      const index = buffer.indexOf("\n");
-      const line = buffer.slice(0, index).replace(/\r$/, "");
-      buffer = buffer.slice(index + 1);
-      return line;
+      const result = await withTimeout(
+        iter.next(),
+        timeoutMs,
+        `no output within ${timeoutMs}ms`,
+      );
+      if (result.done) throw new Error("output ended");
+      return result.value;
     },
     cancel(): void {
+      rl.close();
       stream.destroy();
     },
   };

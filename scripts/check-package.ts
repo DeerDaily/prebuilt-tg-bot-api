@@ -19,7 +19,6 @@ import ts from "typescript";
 import { buildLauncher } from "./build-npm.ts";
 import { command, runCommand } from "./command.ts";
 import {
-  assertExactBinaryPins,
   type PackedPackage,
   readBuiltLauncherManifest,
   readSourceLauncherManifest,
@@ -37,7 +36,9 @@ import {
 
 // Validate the npm launcher's dependency graph, exports, declarations, and
 // optional-dependency platform filtering using JS-only package fixtures.
-await buildLauncher();
+if (!process.argv.includes("--no-build")) {
+  await buildLauncher();
+}
 
 const temporary = await mkdtemp(join(tmpdir(), "bot-api-package-check-"));
 const tarballs = join(temporary, "tarballs");
@@ -51,18 +52,13 @@ try {
     packages.push(await packPackage(stage, tarballs));
   }
   const sourceLauncher = await readSourceLauncherManifest();
+  const expectedLauncher = {
+    version: sourceLauncher.version,
+    binaryVersion: pin.version,
+  };
   const launcherManifest = await readBuiltLauncherManifest(
     "dist/npm-launcher/package.json",
-  );
-  assert.equal(
-    launcherManifest.version,
-    sourceLauncher.version,
-    "Built npm launcher version must match packages/launcher/package.json",
-  );
-  assertExactBinaryPins(
-    launcherManifest.optionalDependencies,
-    pin.version,
-    "dist/npm-launcher/package.json",
+    expectedLauncher,
   );
   packages.push(await packPackage("dist/npm-launcher", tarballs));
 
@@ -72,7 +68,7 @@ try {
   );
   try {
     const consumer = join(temporary, "consumer");
-    const { env: npmEnv } = await installFromTestRegistry(registry, {
+    const npmEnv = await installFromTestRegistry(registry, {
       directory: consumer,
       packageSpec: `${LAUNCHER_PACKAGE}@${launcherManifest.version}`,
       cacheDir: join(temporary, "npm-cache"),
@@ -99,12 +95,7 @@ try {
     const packageRoot = join(consumer, "node_modules", LAUNCHER_PACKAGE);
     const installedManifest = await readBuiltLauncherManifest(
       join(packageRoot, "package.json"),
-    );
-    assert.equal(installedManifest.version, sourceLauncher.version);
-    assertExactBinaryPins(
-      installedManifest.optionalDependencies,
-      pin.version,
-      "installed launcher package.json",
+      expectedLauncher,
     );
     assert.deepEqual(
       Object.keys(

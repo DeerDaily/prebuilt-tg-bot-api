@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer as createListener } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -138,6 +138,7 @@ test("Node API readiness and forced shutdown", {
   const port = await unusedPort();
   const tempDir = await mkdtemp(join(tmpdir(), "bot-api-node-test-"));
   const fixture = join(tempDir, "server.mjs");
+  const argvFile = join(tempDir, "argv.json");
   const wrapper = join(tempDir, "fake-bot-api");
   /** @type {import("../packages/launcher/mod.ts").BotApiServer | undefined} */
   let server;
@@ -149,9 +150,11 @@ test("Node API readiness and forced shutdown", {
     await writeFile(
       fixture,
       [
+        'import { writeFileSync } from "node:fs";',
         'import { createServer } from "node:http";',
         'import process from "node:process";',
         "const args = process.argv.slice(2);",
+        `writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(args));`,
         'const port = Number(args[args.indexOf("--http-port") + 1]);',
         'const host = args[args.indexOf("--http-ip-address") + 1] ?? "127.0.0.1";',
         "const server = createServer((_req, res) => {",
@@ -174,8 +177,13 @@ test("Node API readiness and forced shutdown", {
     try {
       server = startBotApiServer({
         apiId: 123,
-        apiHash: "test",
+        apiHash: "a b",
         port,
+        host: "localhost",
+        local: true,
+        dir: "two words",
+        tempDir: "temp dir",
+        args: ["--extra", ""],
         stopTimeoutMs: 100,
       });
     } finally {
@@ -186,6 +194,23 @@ test("Node API readiness and forced shutdown", {
     let stopped = false;
     try {
       await server.ready();
+      assert.deepEqual(JSON.parse(await readFile(argvFile, "utf8")), [
+        "--api-id",
+        "123",
+        "--api-hash",
+        "a b",
+        "--http-port",
+        String(port),
+        "--http-ip-address",
+        "localhost",
+        "--local",
+        "--dir",
+        "two words",
+        "--temp-dir",
+        "temp dir",
+        "--extra",
+        "",
+      ]);
       const pid = server.pid;
       assert.ok(pid !== undefined && pid > 0);
       const stopStarted = performance.now();

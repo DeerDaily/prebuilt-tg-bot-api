@@ -4,7 +4,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { bump, validatePin } from "./bump-upstream.ts";
-import { checkVersions } from "./check-versions.ts";
+import {
+  checkVersions,
+  checkWorkflowMatrices,
+  extractWorkflowMatrixTargets,
+  MATRIX_WORKFLOWS,
+} from "./check-versions.ts";
 import {
   readBinaryManifest,
   readLauncherManifest,
@@ -21,6 +26,252 @@ import {
 
 test("release metadata and launcher dependency pin stay in sync", () =>
   checkVersions());
+
+test("workflow matrices stay in sync with supported targets", () =>
+  checkWorkflowMatrices());
+
+test("extractWorkflowMatrixTargets handles varied item order, quotes, and comments", () => {
+  const yaml = [
+    "name: Example",
+    "jobs:",
+    "  build:",
+    "    strategy:",
+    "      # target: ignored-comment",
+    "      matrix:",
+    "        include:",
+    `          - target: "linux-x64" # consumed by ${"$"}{{ matrix.target }}`,
+    "          - runner: ubuntu-24.04-arm",
+    "            target: 'linux-arm64' # single quoted",
+    "          -",
+    "            runner: blacksmith-6vcpu-macos-15",
+    "            target: darwin-arm64",
+    `          - target: win32-x64 # ${"$"}{{ matrix.runner }}`,
+    "            runner: windows-latest",
+    `    runs-on: ${"$"}{{ matrix.runner }}`,
+    "",
+  ].join("\n");
+  assert.deepEqual(extractWorkflowMatrixTargets(yaml, "example.yml"), [
+    "linux-x64",
+    "linux-arm64",
+    "darwin-arm64",
+    "win32-x64",
+  ]);
+});
+
+test("extractWorkflowMatrixTargets fails closed on unsupported or malformed matrix syntax", () => {
+  const cases: Array<[string, string, RegExp]> = [
+    [
+      "missing matrix block",
+      "jobs:\n  build:\n    runs-on: ubuntu-24.04\n",
+      /Expected exactly one matrix: block/,
+    ],
+    [
+      "multiple matrix blocks",
+      [
+        "jobs:",
+        "  a:",
+        "    strategy:",
+        "      matrix:",
+        "        include:",
+        "          - target: linux-x64",
+        "  b:",
+        "    strategy:",
+        "      matrix:",
+        "        include:",
+        "          - target: linux-arm64",
+      ].join("\n"),
+      /Expected exactly one matrix: block/,
+    ],
+    [
+      "flow style include",
+      "jobs:\n  build:\n    strategy:\n      matrix:\n        include: [{ target: linux-x64 }]\n",
+      /flow style/i,
+    ],
+    [
+      "YAML anchor/alias",
+      [
+        "jobs:",
+        "  build:",
+        "    strategy:",
+        "      matrix:",
+        "        include:",
+        "          - &item",
+        "            target: linux-x64",
+      ].join("\n"),
+      /anchors and aliases/i,
+    ],
+    [
+      "dynamic expression in include",
+      [
+        "jobs:",
+        "  build:",
+        "    strategy:",
+        "      matrix:",
+        "        include:",
+        `          - target: ${"$"}{{ inputs.target }}`,
+      ].join("\n"),
+      /expression/i,
+    ],
+    [
+      "target used as matrix axis",
+      [
+        "jobs:",
+        "  build:",
+        "    strategy:",
+        "      matrix:",
+        "        target:",
+        "          - linux-x64",
+      ].join("\n"),
+      /only matrix\.include is supported/,
+    ],
+    [
+      "include item missing target",
+      [
+        "jobs:",
+        "  build:",
+        "    strategy:",
+        "      matrix:",
+        "        include:",
+        "          - runner: ubuntu-24.04",
+      ].join("\n"),
+      /missing target/,
+    ],
+    [
+      "duplicate target key inside one item",
+      [
+        "jobs:",
+        "  build:",
+        "    strategy:",
+        "      matrix:",
+        "        include:",
+        "          - target: linux-x64",
+        "            target: linux-arm64",
+      ].join("\n"),
+      /Duplicate target key/,
+    ],
+    [
+      "nested mapping with target key",
+      [
+        "jobs:",
+        "  build:",
+        "    strategy:",
+        "      matrix:",
+        "        include:",
+        "          - metadata:",
+        "              target: linux-x64",
+        "            runner: ubuntu-24.04",
+      ].join("\n"),
+      /Nested mappings or empty values/,
+    ],
+    [
+      "multiline plain scalar continuation",
+      [
+        "jobs:",
+        "  build:",
+        "    strategy:",
+        "      matrix:",
+        "        include:",
+        "          - target: linux-x64",
+        "              (glibc and musl)",
+        "            runner: ubuntu-24.04",
+      ].join("\n"),
+      /Unexpected indentation/,
+    ],
+    [
+      "same-indent continuation line without key",
+      [
+        "jobs:",
+        "  build:",
+        "    strategy:",
+        "      matrix:",
+        "        include:",
+        "          - target: linux-x64",
+        "            (glibc and musl)",
+      ].join("\n"),
+      /Expected flat key: value/,
+    ],
+    [
+      "block scalar value on sibling key",
+      [
+        "jobs:",
+        "  build:",
+        "    strategy:",
+        "      matrix:",
+        "        include:",
+        "          - target: linux-x64",
+        "            runner: |",
+        "              ubuntu-24.04",
+      ].join("\n"),
+      /Block scalars are not supported/,
+    ],
+  ];
+
+  for (const [label, yaml, pattern] of cases) {
+    assert.throws(
+      () => extractWorkflowMatrixTargets(yaml, `${label}.yml`),
+      pattern,
+      label,
+    );
+  }
+});
+
+test("checkWorkflowMatrices rejects missing, extra, or duplicate workflow targets", async () => {
+  const validTargets = TARGETS.map((target) => target.id);
+  const renderWorkflow = (targets: readonly string[]) =>
+    [
+      "jobs:",
+      "  test:",
+      "    strategy:",
+      "      matrix:",
+      "        include:",
+      ...targets.map((target) => `          - target: ${target}`),
+      "",
+    ].join("\n");
+
+  const cases: Array<[string, string[], RegExp]> = [
+    ["missing target", validTargets.slice(1), /must match TARGETS/],
+    ["extra target", [...validTargets, "freebsd-x64"], /must match TARGETS/],
+    [
+      "duplicate target",
+      [...validTargets, TARGETS[0].id],
+      /Duplicate target entries/,
+    ],
+  ];
+
+  for (const mutatedWorkflow of MATRIX_WORKFLOWS) {
+    for (const [label, mutated, pattern] of cases) {
+      const root = await fs.mkdtemp(join(tmpdir(), "bot-api-matrix-"));
+      try {
+        for (const workflow of MATRIX_WORKFLOWS) {
+          const dest = join(root, workflow);
+          await fs.mkdir(dirname(dest), { recursive: true });
+          await fs.writeFile(
+            dest,
+            renderWorkflow(
+              workflow === mutatedWorkflow ? mutated : validTargets,
+            ),
+            "utf8",
+          );
+        }
+        await assert.rejects(
+          () => checkWorkflowMatrices(root),
+          (error: unknown) => {
+            assert.ok(error instanceof Error);
+            assert.match(error.message, pattern);
+            assert.ok(
+              error.message.includes(mutatedWorkflow),
+              `Expected error message to name ${mutatedWorkflow}, got: ${error.message}`,
+            );
+            return true;
+          },
+          `${mutatedWorkflow}: ${label}`,
+        );
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    }
+  }
+});
 
 test("validatePin requires a commit SHA, a valid binary version, and a matching tag when supplied", () => {
   const sha = "a".repeat(40);

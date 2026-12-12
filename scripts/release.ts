@@ -556,31 +556,42 @@ export function createDeterministicTarGz(
   return gz;
 }
 
-export function assertMainReleaseContext(dryRun: boolean): {
+export function assertMainReleaseContext(
+  dryRun: boolean,
+  env: NodeJS.ProcessEnv = process.env,
+): {
   commit: string;
   runUrl?: string;
 } {
-  assert.equal(process.env.CI, "true", "Release staging is CI-only");
-  assert.equal(process.env.GITHUB_ACTIONS, "true");
-  assert.equal(process.env.GITHUB_REPOSITORY, repository);
+  assert.equal(env.CI, "true", "Release staging is CI-only");
   assert.equal(
-    process.env.GITHUB_REF,
+    env.GITHUB_ACTIONS,
+    "true",
+    "Release staging requires GitHub Actions",
+  );
+  assert.equal(
+    env.GITHUB_REPOSITORY,
+    repository,
+    `Release staging is restricted to ${repository}`,
+  );
+  assert.equal(
+    env.GITHUB_REF,
     "refs/heads/main",
     "Release staging is restricted to refs/heads/main",
   );
   for (const key of ["NPM_TOKEN", "NODE_AUTH_TOKEN"]) {
-    assert.ok(!process.env[key], `${key} must not be passed to release jobs`);
+    assert.ok(!env[key], `${key} must not be passed to release jobs`);
   }
-  const commit = process.env.GITHUB_SHA ?? "";
+  const commit = env.GITHUB_SHA ?? "";
   assert.match(commit, /^[a-f0-9]{40}$/, "Expected 40-character GITHUB_SHA");
   if (!dryRun) {
     assert.ok(
-      process.env.ACTIONS_ID_TOKEN_REQUEST_URL,
+      env.ACTIONS_ID_TOKEN_REQUEST_URL && env.ACTIONS_ID_TOKEN_REQUEST_TOKEN,
       "npm staging requires GitHub OIDC (id-token: write)",
     );
   }
-  const serverUrl = process.env.GITHUB_SERVER_URL;
-  const runId = process.env.GITHUB_RUN_ID;
+  const serverUrl = env.GITHUB_SERVER_URL;
+  const runId = env.GITHUB_RUN_ID;
   const runUrl =
     serverUrl && runId
       ? `${serverUrl}/${repository}/actions/runs/${runId}`

@@ -3,17 +3,14 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
-import {
-  type BotApiServer,
-  startBotApiServer,
-} from "../packages/launcher/mod.ts";
+import type { BotApiOptions, BotApiServer } from "../packages/launcher/mod.ts";
 import { isMain } from "./command.ts";
 import { listening, unusedPort } from "./test-helpers.ts";
 
+export type BotApiLauncher = (options: BotApiOptions) => BotApiServer;
+
 /** Injectable only to exercise CI smoke failures with JavaScript fixtures. */
-export async function httpSmokeAttempt(
-  launch = startBotApiServer,
-): Promise<void> {
+export async function httpSmokeAttempt(launch: BotApiLauncher): Promise<void> {
   // The native server cannot inherit a reserved socket, so validate the response
   // and listener ownership, and let the caller retry a port collision.
   const port = await unusedPort();
@@ -76,12 +73,12 @@ export async function httpSmokeAttempt(
   }
 }
 
-if (isMain(import.meta)) {
+export async function httpSmoke(launch: BotApiLauncher): Promise<void> {
   const errors: unknown[] = [];
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
-      await httpSmokeAttempt();
-      break;
+      await httpSmokeAttempt(launch);
+      return;
     } catch (error) {
       errors.push(error);
       if (attempt === 3) {
@@ -95,4 +92,9 @@ if (isMain(import.meta)) {
       );
     }
   }
+}
+
+if (isMain(import.meta)) {
+  const { startBotApiServer } = await import("../packages/launcher/mod.ts");
+  await httpSmoke(startBotApiServer);
 }

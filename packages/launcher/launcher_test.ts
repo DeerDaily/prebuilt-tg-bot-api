@@ -204,6 +204,104 @@ test("API builds separate argv entries without quoting", () => {
   );
 });
 
+test("API rejects conflicting host and port flags in args before spawning", () => {
+  const cases: ReadonlyArray<{
+    args: readonly string[];
+    offending: string;
+    option: "options.port" | "options.host";
+  }> = [
+    {
+      args: ["--http-port", "9000"],
+      offending: "--http-port",
+      option: "options.port",
+    },
+    {
+      args: ["--http-port=9000"],
+      offending: "--http-port=9000",
+      option: "options.port",
+    },
+    { args: ["-p", "9000"], offending: "-p", option: "options.port" },
+    { args: ["-p9000"], offending: "-p9000", option: "options.port" },
+    {
+      args: ["--verbosity=1", "--http-port", "9000"],
+      offending: "--http-port",
+      option: "options.port",
+    },
+    {
+      args: ["--http-ip-address", "0.0.0.0"],
+      offending: "--http-ip-address",
+      option: "options.host",
+    },
+    {
+      args: ["--http-ip-address=0.0.0.0"],
+      offending: "--http-ip-address=0.0.0.0",
+      option: "options.host",
+    },
+    {
+      args: ["--verbosity=1", "--http-ip-address=::1"],
+      offending: "--http-ip-address=::1",
+      option: "options.host",
+    },
+  ];
+  for (const { args, offending, option } of cases) {
+    const check = (error: unknown): boolean => {
+      assert.ok(error instanceof RangeError);
+      assert.ok(
+        error.message.includes(JSON.stringify(offending)),
+        `expected ${JSON.stringify(offending)} in ${error.message}`,
+      );
+      assert.ok(
+        error.message.includes(option),
+        `expected ${option} in ${error.message}`,
+      );
+      return true;
+    };
+    assert.throws(
+      () => argumentsFor({ apiId: 1, apiHash: "test", args }),
+      check,
+    );
+    assert.throws(
+      () =>
+        createServer({ apiId: 1, apiHash: "test", args }, () => {
+          throw new Error("must not spawn");
+        }),
+      check,
+    );
+  }
+});
+
+test("API passes through non-conflicting similar flags in args", () => {
+  const extraArgs = [
+    "--http-stat-port=8082",
+    "-s8082",
+    "--http-stat-ip-address=::1",
+    "--http-port-custom",
+    "--http-ip-address-custom",
+    "--proxy",
+    "http://127.0.0.1:8080",
+    "--dir=-p",
+    "-v3",
+  ];
+  assert.deepEqual(
+    argumentsFor({
+      apiId: 12,
+      apiHash: "test",
+      args: extraArgs,
+    }),
+    [
+      "--api-id",
+      "12",
+      "--api-hash",
+      "test",
+      "--http-port",
+      "8081",
+      "--http-ip-address",
+      "127.0.0.1",
+      ...extraArgs,
+    ],
+  );
+});
+
 test("CLI preserves arguments, environment, and exit status", async () => {
   const args = [
     "two words",

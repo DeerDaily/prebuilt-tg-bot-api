@@ -77,15 +77,16 @@ References: [npm staged publishing](https://docs.npmjs.com/staged-publishing/),
 
 ## Two version streams
 
-- **Binaries (`upstream.json` and `packages/binaries/*/package.json`):** All
-  four platform packages share the exact version in `upstream.json`. Rebuilds of
-  the same upstream Bot API version use `-build.N` (staged with `--tag build`);
-  stable versions are staged with `--tag latest`. Never overwrite a published
-  version.
+- **Binaries (`upstream.json`):** All four platform packages share the exact
+  version in `upstream.json`; `scripts/assemble.ts` generates their manifests
+  under `dist/binaries/`. Rebuilds of the same upstream Bot API version use
+  `-build.N` (staged with `--tag build`); stable versions are staged with
+  `--tag latest`. Never overwrite a published version.
 - **Launcher (`packages/launcher/package.json`):** Versioned independently from
-  binaries and pins all four exact binary package versions under
-  `optionalDependencies`. A launcher-only release leaves all four pins untouched
-  and triggers zero native rebuilds.
+  binaries; `scripts/build-npm.ts` derives all four exact binary package pins
+  under `optionalDependencies` from `upstream.json` and
+  `packages/launcher/src/targets.ts`. A launcher-only release leaves
+  `upstream.json` untouched and triggers zero native rebuilds.
 
 Scheduled upstream checks are disabled. To check for a new upstream Bot API
 release, manually dispatch `upstream-watch.yml` (which opens a PR when Actions
@@ -95,9 +96,9 @@ is allowed to create PRs). To perform a manual upstream bump or rebuild:
 node scripts/bump-upstream.ts <40-character-sha> <x.y.z-or-x.y.z-build.N> [upstream-tag]
 ```
 
-The script updates the four platform manifests, all four `optionalDependencies`
-pins in `packages/launcher/package.json`, the launcher patch version, and
-`upstream.json`. Review the resulting diff in a PR before merging to `main`.
+The script updates `upstream.json` and advances the launcher patch version in
+`packages/launcher/package.json`. Review the resulting diff in a PR before
+merging to `main`.
 
 ## Releasing binaries (`build-binaries.yml`)
 

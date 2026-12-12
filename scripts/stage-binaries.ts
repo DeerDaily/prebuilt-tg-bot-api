@@ -4,19 +4,14 @@ import { readdir, readFile } from "node:fs/promises";
 import process from "node:process";
 import { assemble } from "./assemble.ts";
 import { command, isMain } from "./command.ts";
-import { readPackedPackages, readUpstreamPin } from "./manifests.ts";
+import { readUpstreamPin } from "./manifests.ts";
 import {
   assertMainReleaseContext,
-  binaryPackageNames,
   type GitHubRelease,
   planDraftRelease,
-  readStagedTarball,
   repository,
-  type StagedPackage,
   type StageOutcome,
   stageBinaryBatch,
-  toStagedPackage,
-  verifyTarball,
   writeStageSummary,
 } from "./release.ts";
 
@@ -117,8 +112,7 @@ async function main(): Promise<void> {
       notes,
     });
   const upstream = await readUpstreamPin("upstream.json");
-
-  await assemble({ includeLauncher: false });
+  const packages = await assemble({ includeLauncher: false });
 
   const assets: Record<string, string> = {};
   for (const entry of await readdir("dist/release", { withFileTypes: true })) {
@@ -130,28 +124,7 @@ async function main(): Promise<void> {
     assets[entry.name] = createHash("sha256").update(bytes).digest("hex");
   }
 
-  const packed = await readPackedPackages("dist/packages.json");
-  const expectedNames = binaryPackageNames();
-  assert.equal(
-    packed.length,
-    expectedNames.length,
-    `Expected ${expectedNames.length} assembled binary packages, got ${packed.length}`,
-  );
-  const packages: StagedPackage[] = [];
-  for (const name of expectedNames) {
-    const pkg = packed.find((item) => item.name === name);
-    assert.ok(pkg, `Missing assembled package ${name}`);
-    assert.equal(
-      pkg.version,
-      upstream.version,
-      `${name} version must match upstream.json`,
-    );
-    const staged = toStagedPackage(pkg);
-    verifyTarball(staged, await readStagedTarball(staged));
-    packages.push(staged);
-  }
-
-  const result = await stageBinaryBatch(packages, {
+  const result = await stageBinaryBatch(packages, upstream.version, {
     dryRun,
     runUrl,
     onOutcome: writeSummary,

@@ -6,11 +6,11 @@ import process from "node:process";
 import { gzipSync } from "node:zlib";
 import { type CommandOptions, command } from "./command.ts";
 import {
-  type BinaryManifest,
-  type LauncherManifest,
   npmJsonEntry,
   type PackedPackage,
+  parseJson,
   parseNpmPackOutput,
+  readPackageManifest,
 } from "./manifests.ts";
 import { TARGETS } from "./targets.ts";
 import { binaryVersionPattern } from "./versions.ts";
@@ -26,14 +26,7 @@ export type CommandRunner = (
   options?: CommandOptions,
 ) => Promise<string>;
 
-export interface StagedPackage {
-  name: string;
-  version: string;
-  filename: string;
-  integrity: string;
-  shasum: string;
-  tag: "latest" | "build";
-}
+export type PackageRecord = Omit<PackedPackage, "manifest">;
 
 export interface PublicVersion {
   name: string;
@@ -46,17 +39,13 @@ export type LookupResult =
   | { status: "live"; data: PublicVersion };
 
 export type StageOutcome =
+  | { pkg: PackageRecord; status: "staged"; stageId: string }
+  | { pkg: PackageRecord; status: "live" | "dry-run"; detail: string }
   | {
-      pkg: StagedPackage;
-      status: "staged";
-      stageId: string;
-      detail?: never;
-    }
-  | {
-      pkg: StagedPackage;
-      status: "live" | "dry-run" | "pending-conflict" | "error";
+      pkg: PackageRecord;
+      status: "pending-conflict" | "error";
       detail: string;
-      stageId?: never;
+      error: Error;
     };
 
 export interface GitHubReleaseAsset {
@@ -70,11 +59,7 @@ export interface GitHubRelease {
   target_commitish: string;
   draft: boolean;
   html_url?: string;
-  assets: GitHubReleaseAsset[];
-}
-
-export function binaryPackageNames(): string[] {
-  return TARGETS.map((target) => target.packageName);
+  assets: readonly GitHubReleaseAsset[];
 }
 
 export function distTagFor(version: string): "latest" | "build" {
@@ -84,22 +69,6 @@ export function distTagFor(version: string): "latest" | "build" {
     `Invalid package version: ${version}`,
   );
   return version.includes("-") ? "build" : "latest";
-}
-
-export function toStagedPackage(
-  pkg: Pick<
-    PackedPackage,
-    "name" | "version" | "filename" | "integrity" | "shasum"
-  >,
-): StagedPackage {
-  return {
-    name: pkg.name,
-    version: pkg.version,
-    filename: pkg.filename,
-    integrity: pkg.integrity,
-    shasum: pkg.shasum,
-    tag: distTagFor(pkg.version),
-  };
 }
 
 export function hashes(bytes: Uint8Array): {
@@ -113,7 +82,7 @@ export function hashes(bytes: Uint8Array): {
 }
 
 export function verifyTarball(
-  pkg: Pick<StagedPackage, "name" | "version" | "integrity" | "shasum">,
+  pkg: Pick<PackageRecord, "name" | "version" | "integrity" | "shasum">,
   bytes: Uint8Array,
 ): void {
   assert.deepEqual(
@@ -125,16 +94,10 @@ export function verifyTarball(
 
 export function stageReceipt(
   output: string,
-  pkg: Pick<StagedPackage, "name" | "version" | "integrity" | "shasum">,
+  pkg: Pick<PackageRecord, "name" | "version" | "integrity" | "shasum">,
 ): string {
   const label = `npm stage output for ${pkg.name}`;
-  let json: unknown;
-  try {
-    json = JSON.parse(output) as unknown;
-  } catch (cause) {
-    throw new Error(`Invalid JSON in ${label}`, { cause });
-  }
-  const receipt = npmJsonEntry(json, pkg.name, label);
+  const receipt = npmJsonEntry(parseJson(output, label), pkg.name, label);
   assert.equal(receipt.name, pkg.name);
   assert.equal(receipt.version, pkg.version);
   assert.equal(receipt.integrity, pkg.integrity);
@@ -155,7 +118,7 @@ export function stageReceipt(
  * (HTTP 404) from live (HTTP 200) and registry/network errors (thrown).
  */
 export async function lookupPublicVersion(
-  pkg: Pick<StagedPackage, "name" | "version">,
+  pkg: Pick<PackageRecord, "name" | "version">,
   fetchImpl: typeof fetch = fetch,
 ): Promise<LookupResult> {
   const response = await fetchImpl(
@@ -180,10 +143,7 @@ export async function lookupPublicVersion(
     typeof body.dist?.integrity === "string" && body.dist.integrity.length > 0,
     `Registry metadata for ${pkg.name}@${pkg.version} is missing dist.integrity`,
   );
-  return {
-    status: "live",
-    data: body as PublicVersion,
-  };
+  return { status: "live", data: body as PublicVersion };
 }
 
 export function isPendingStageConflict(error: unknown): boolean {
@@ -203,58 +163,51 @@ export function isPendingStageConflict(error: unknown): boolean {
   );
 }
 
-export function formatPendingStageConflict(
-  pkg: Pick<StagedPackage, "name" | "version">,
+function formatPendingStageConflict(
+  pkg: Pick<PackageRecord, "name" | "version">,
   runUrl?: string,
 ): string {
   const runNote = runUrl ? ` (run: ${runUrl})` : "";
   return `Pending stage conflict for ${pkg.name}@${pkg.version}${runNote}: this version is already reserved by an unapproved stage on npm. Review and approve or reject it in npmjs.com Staged Packages.`;
 }
 
-export function asError(cause: unknown): Error {
+function asError(cause: unknown): Error {
   return cause instanceof Error ? cause : new Error(String(cause));
 }
 
 export async function checkPinnedBinariesLive(
   version: string,
   lookup: (
-    pkg: Pick<StagedPackage, "name" | "version">,
+    pkg: Pick<PackageRecord, "name" | "version">,
   ) => Promise<LookupResult> = lookupPublicVersion,
 ): Promise<string[]> {
   assert.match(version, binaryVersionPattern);
   const missing: string[] = [];
-  for (const name of binaryPackageNames()) {
-    const result = await lookup({ name, version });
+  for (const target of TARGETS) {
+    const result = await lookup({ name: target.packageName, version });
     if (result.status === "absent") {
-      missing.push(`${name}@${version}`);
+      missing.push(`${target.packageName}@${version}`);
     }
   }
   return missing;
 }
 
-function tarballPath(
-  pkg: Pick<StagedPackage, "filename">,
-  packagesDir = PACKAGES_DIR,
-): string {
-  return join(packagesDir, pkg.filename);
-}
-
 export function readStagedTarball(
-  pkg: Pick<StagedPackage, "filename">,
+  pkg: Pick<PackageRecord, "filename">,
   packagesDir = PACKAGES_DIR,
 ): Promise<Uint8Array> {
-  return readFile(tarballPath(pkg, packagesDir));
+  return readFile(join(packagesDir, pkg.filename));
 }
 
 function stageTarball(
-  pkg: Pick<StagedPackage, "filename" | "tag">,
+  pkg: Pick<PackageRecord, "filename" | "version">,
   packagesDir = PACKAGES_DIR,
   run: CommandRunner = command,
 ): Promise<string> {
   return run("npm", [
     "stage",
     "publish",
-    tarballPath(pkg, packagesDir),
+    join(packagesDir, pkg.filename),
     "--registry",
     registry,
     "--access",
@@ -262,7 +215,7 @@ function stageTarball(
     "--provenance",
     "--ignore-scripts",
     "--tag",
-    pkg.tag,
+    distTagFor(pkg.version),
     "--json",
   ]);
 }
@@ -273,14 +226,14 @@ function stageTarball(
  * receipt, or summary failures).
  */
 export async function executePackageStage(
-  pkg: StagedPackage,
+  pkg: PackageRecord,
   io: {
     runUrl?: string;
     packagesDir?: string;
-    readTarball?: (pkg: StagedPackage) => Promise<Uint8Array>;
+    readTarball?: (pkg: PackageRecord) => Promise<Uint8Array>;
     run?: CommandRunner;
   },
-): Promise<{ outcome: StageOutcome; error?: Error }> {
+): Promise<StageOutcome> {
   const readTarball =
     io.readTarball ?? ((item) => readStagedTarball(item, io.packagesDir));
   try {
@@ -291,52 +244,55 @@ export async function executePackageStage(
     } catch (cause) {
       if (isPendingStageConflict(cause)) {
         const message = formatPendingStageConflict(pkg, io.runUrl);
-        const error = new Error(message, { cause });
         return {
-          outcome: { pkg, status: "pending-conflict", detail: message },
-          error,
+          pkg,
+          status: "pending-conflict",
+          detail: message,
+          error: new Error(message, { cause }),
         };
       }
       throw cause;
     }
     const stageId = stageReceipt(output, pkg);
-    return { outcome: { pkg, status: "staged", stageId } };
+    return { pkg, status: "staged", stageId };
   } catch (cause) {
     const base = asError(cause);
     const error = new Error(
       `Failed to stage ${pkg.name}@${pkg.version}: ${base.message}`,
       { cause },
     );
-    return {
-      outcome: { pkg, status: "error", detail: error.message },
-      error,
-    };
+    return { pkg, status: "error", detail: error.message, error };
   }
 }
 
 export async function stageBinaryBatch(
-  packages: readonly StagedPackage[],
+  packages: readonly PackageRecord[],
+  expectedVersion: string,
   io: {
     dryRun: boolean;
     runUrl?: string;
     packagesDir?: string;
-    lookup?: (pkg: StagedPackage) => Promise<LookupResult>;
-    readTarball?: (pkg: StagedPackage) => Promise<Uint8Array>;
+    lookup?: (pkg: PackageRecord) => Promise<LookupResult>;
+    readTarball?: (pkg: PackageRecord) => Promise<Uint8Array>;
     run?: CommandRunner;
     onOutcome?: (outcomes: StageOutcome[]) => void | Promise<void>;
   },
 ): Promise<{ outcomes: StageOutcome[]; error?: Error }> {
-  const expectedNames = binaryPackageNames();
-  assert.equal(
-    packages.length,
-    expectedNames.length,
-    `Expected ${expectedNames.length} binary packages, got ${packages.length}`,
-  );
+  distTagFor(expectedVersion);
+  const expectedPairs = TARGETS.map(
+    (target) => `${target.packageName}@${expectedVersion}`,
+  ).sort();
   assert.deepEqual(
-    packages.map((pkg) => pkg.name).sort(),
-    [...expectedNames].sort(),
-    "Binary batch must contain exactly one package per supported target",
+    packages.map((pkg) => `${pkg.name}@${pkg.version}`).sort(),
+    expectedPairs,
+    `Binary batch must contain exactly one package per supported target at ${expectedVersion}`,
   );
+
+  const readTarball =
+    io.readTarball ?? ((item) => readStagedTarball(item, io.packagesDir));
+  for (const pkg of packages) {
+    verifyTarball(pkg, await readTarball(pkg));
+  }
 
   const lookup = io.lookup ?? lookupPublicVersion;
   const outcomes: StageOutcome[] = [];
@@ -351,7 +307,7 @@ export async function stageBinaryBatch(
       existing = await lookup(pkg);
     } catch (cause) {
       const error = asError(cause);
-      await record({ pkg, status: "error", detail: error.message });
+      await record({ pkg, status: "error", detail: error.message, error });
       return { outcomes, error };
     }
     if (existing.status === "live") {
@@ -366,20 +322,22 @@ export async function stageBinaryBatch(
       const error = new Error(
         `${pkg.name}@${pkg.version} is already live on npm with different bytes; use a new version`,
       );
-      await record({ pkg, status: "error", detail: error.message });
+      await record({ pkg, status: "error", detail: error.message, error });
       return { outcomes, error };
     }
     if (io.dryRun) {
       await record({
         pkg,
         status: "dry-run",
-        detail: `would stage (--tag ${pkg.tag})`,
+        detail: `would stage (--tag ${distTagFor(pkg.version)})`,
       });
       continue;
     }
-    const staged = await executePackageStage(pkg, io);
-    await record(staged.outcome);
-    if (staged.error) return { outcomes, error: staged.error };
+    const outcome = await executePackageStage(pkg, io);
+    await record(outcome);
+    if (outcome.status === "error" || outcome.status === "pending-conflict") {
+      return { outcomes, error: outcome.error };
+    }
   }
   return { outcomes };
 }
@@ -402,15 +360,14 @@ export function formatStageSummary(options: {
       "| Package | Version | Tag | Status | Stage ID | Tarball SHA-512 Integrity |",
       "| --- | --- | --- | --- | --- | --- |",
       ...options.outcomes.map((outcome) => {
+        const tag = distTagFor(outcome.pkg.version);
         const statusText =
           outcome.status === "staged"
             ? outcome.status
-            : outcome.detail
-              ? `${outcome.status}: ${outcome.detail}`
-              : outcome.status;
+            : `${outcome.status}: ${outcome.detail}`;
         const stageCell =
           outcome.status === "staged" ? `\`${outcome.stageId}\`` : "-";
-        return `| \`${outcome.pkg.name}\` | \`${outcome.pkg.version}\` | \`${outcome.pkg.tag}\` | ${statusText} | ${stageCell} | \`${outcome.pkg.integrity}\` |`;
+        return `| \`${outcome.pkg.name}\` | \`${outcome.pkg.version}\` | \`${tag}\` | ${statusText} | ${stageCell} | \`${outcome.pkg.integrity}\` |`;
       }),
       "",
     );
@@ -438,15 +395,12 @@ export async function writeStageSummary(
 export async function packPackage(
   directory: string,
   destination: string,
-  manifest: BinaryManifest | LauncherManifest,
   run: CommandRunner = command,
 ): Promise<PackedPackage> {
   const resolvedDir = resolve(directory);
-  const rawManifest = JSON.parse(
-    await readFile(join(resolvedDir, "package.json"), "utf8"),
-  ) as Record<string, unknown>;
+  const manifest = await readPackageManifest(join(resolvedDir, "package.json"));
   assert.ok(
-    !("scripts" in rawManifest),
+    !("scripts" in manifest),
     `Package ${manifest.name} must not declare scripts; keep published packages script-free`,
   );
   const output = await run(
@@ -460,7 +414,7 @@ export async function packPackage(
     ],
     { cwd: resolvedDir },
   );
-  const info = parseNpmPackOutput(output, manifest.name);
+  const info = parseNpmPackOutput(output, manifest);
   return {
     name: manifest.name,
     version: manifest.version,

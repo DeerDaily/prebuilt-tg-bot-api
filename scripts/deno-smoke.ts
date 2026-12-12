@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import {
-  readLauncherManifest,
   readPackedPackages,
+  readSourceLauncherManifest,
   readUpstreamPin,
 } from "./manifests.ts";
 import { configureDenoTestRegistry, testRegistry } from "./registry.ts";
@@ -20,7 +20,9 @@ const targetEnv = process.env.BOT_API_TEST_TARGET;
 assert.ok(targetEnv, "BOT_API_TEST_TARGET must be set");
 const target = targetById(targetEnv);
 const pin = await readUpstreamPin("upstream.json");
-const launcher = await readLauncherManifest("packages/launcher/package.json");
+const launcher = await readSourceLauncherManifest(
+  "packages/launcher/package.json",
+);
 const packages = await readPackedPackages("dist/packages.json");
 
 const root = await mkdtemp(join(tmpdir(), "bot-api-deno-smoke-"));

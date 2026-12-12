@@ -2,11 +2,7 @@ import { type IncomingMessage, request } from "node:http";
 import { isIP } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import type { BotApiOptions, BotApiServer } from "../mod.ts";
-import {
-  DEFAULT_STOP_TIMEOUT_MS,
-  normalizeTimeout,
-  type RunningProcess,
-} from "./process.ts";
+import { normalizeTimeout, type RunningProcess } from "./process.ts";
 
 const DEFAULT_READY_TIMEOUT_MS = 30_000;
 
@@ -169,7 +165,10 @@ function readinessHost(host: string): string {
  */
 export function createServer(
   options: BotApiOptions,
-  launch: (args: readonly string[], stopTimeoutMs: number) => RunningProcess,
+  launch: (
+    args: readonly string[],
+    stopTimeoutMs: number | undefined,
+  ) => RunningProcess,
   connect: (
     host: string,
     port: number,
@@ -187,20 +186,19 @@ export function createServer(
     options.readyTimeoutMs,
     DEFAULT_READY_TIMEOUT_MS,
   );
-  const stopTimeoutMs = normalizeTimeout(
+  const running = launch(
+    argumentsFor(options, host, port),
     options.stopTimeoutMs,
-    DEFAULT_STOP_TIMEOUT_MS,
   );
-  const running = launch(argumentsFor(options, host, port), stopTimeoutMs);
   const controller = new AbortController();
   const { signal } = controller;
-  const abortOnce = (reason: Error) => {
-    if (!signal.aborted) controller.abort(reason);
-  };
   void running.exited.then(
-    (code) => abortOnce(new Error(`Telegram Bot API exited with code ${code}`)),
+    (code) =>
+      controller.abort(new Error(`Telegram Bot API exited with code ${code}`)),
     (error) =>
-      abortOnce(error instanceof Error ? error : new Error(String(error))),
+      controller.abort(
+        error instanceof Error ? error : new Error(String(error)),
+      ),
   );
   let readiness: Promise<void> | undefined;
   return {
@@ -242,7 +240,7 @@ export function createServer(
       return readiness;
     },
     stop() {
-      abortOnce(new Error("Telegram Bot API stopped before readiness"));
+      controller.abort(new Error("Telegram Bot API stopped before readiness"));
       return running.stop();
     },
   };

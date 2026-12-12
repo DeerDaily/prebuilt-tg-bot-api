@@ -6,8 +6,8 @@ import process from "node:process";
 import { pathToFileURL } from "node:url";
 import { type CommandOptions, command, runCommand } from "./command.ts";
 import {
-  readLauncherManifest,
   readPackedPackages,
+  readSourceLauncherManifest,
   readUpstreamPin,
 } from "./manifests.ts";
 import { installFromTestRegistry, testRegistry } from "./registry.ts";
@@ -34,7 +34,9 @@ const targetEnv = process.env.BOT_API_TEST_TARGET;
 assert.ok(targetEnv, "BOT_API_TEST_TARGET must be set");
 const target = targetById(targetEnv);
 const pin = await readUpstreamPin("upstream.json");
-const launcher = await readLauncherManifest("packages/launcher/package.json");
+const launcher = await readSourceLauncherManifest(
+  "packages/launcher/package.json",
+);
 const packages = await readPackedPackages("dist/packages.json");
 const downloaded = new Set<string>();
 const registry = await testRegistry(packages, PACKAGES_DIR, (name) =>

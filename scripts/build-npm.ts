@@ -1,13 +1,14 @@
 import { chmod, copyFile, rm, writeFile } from "node:fs/promises";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { checkVersions } from "./check-versions.ts";
+import {
+  checkVersions,
+  expectedOptionalDependencies,
+} from "./check-versions.ts";
 import { command, isMain } from "./command.ts";
-import { readLauncherManifest } from "./manifests.ts";
 
 export async function buildLauncher(): Promise<void> {
-  await checkVersions();
-  const manifest = await readLauncherManifest("packages/launcher/package.json");
+  const { pin, launcher } = await checkVersions();
 
   await rm("dist/npm-launcher", { recursive: true, force: true });
   const tsc = fileURLToPath(
@@ -18,7 +19,11 @@ export async function buildLauncher(): Promise<void> {
   for (const file of ["README.md", "LICENSE"]) {
     await copyFile(`packages/launcher/${file}`, `dist/npm-launcher/${file}`);
   }
-  const { private: _private, ...publishManifest } = manifest;
+  const { private: _private, ...rest } = launcher;
+  const publishManifest = {
+    ...rest,
+    optionalDependencies: expectedOptionalDependencies(pin.version),
+  };
   await writeFile(
     "dist/npm-launcher/package.json",
     `${JSON.stringify(publishManifest, null, 2)}\n`,

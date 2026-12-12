@@ -51,7 +51,6 @@ development workflow.
 | Path                 | Purpose                                                                           |
 | -------------------- | --------------------------------------------------------------------------------- |
 | `packages/launcher/` | TypeScript CLI, API, lifecycle handling, and tests.                               |
-| `packages/binaries/` | Platform package manifests for the four supported native targets.                 |
 | `scripts/`           | Version checks, npm conversion, native build recipes, packaging, and smoke tests. |
 | `.github/workflows/` | Checks, native builds, publication, and upstream monitoring.                      |
 | `upstream.json`      | Immutable upstream source pin and native package version.                         |
@@ -84,10 +83,12 @@ enterprise DNS configuration. Follow-up coverage is tracked in [KIV.md](KIV.md).
 ## Version changes and releases
 
 Binary packages share the version recorded in `upstream.json`; rebuilds use
-`-build.N`. The launcher has its own version and pins the four exact binary
-package versions in `packages/launcher/package.json` under
-`optionalDependencies`. Launcher-only fixes keep those pins; adopting a new
-upstream server requires a launcher release.
+`-build.N`, and `scripts/assemble.ts` generates their platform manifests under
+`dist/binaries/`. The launcher has its own version in
+`packages/launcher/package.json`, and `scripts/build-npm.ts` derives the four
+exact binary package pins under `optionalDependencies` from `upstream.json` and
+`packages/launcher/src/targets.ts`. Launcher-only fixes leave `upstream.json`
+untouched; adopting a new upstream server requires a launcher release.
 
 At bootstrap, upstream had no Git tags. The initial pin is the immutable
 [commit declaring version 10.3](https://github.com/tdlib/telegram-bot-api/commit/2efabc722e9493b9cac450233198d09e5cea0573).

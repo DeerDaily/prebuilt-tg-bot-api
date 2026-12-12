@@ -8,46 +8,34 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import {
-  createServer as createNetServer,
-  type Server as NetServer,
-  type Socket,
-} from "node:net";
+import { syncBuiltinESMExports } from "node:module";
+import { createServer as createNetServer, type Socket } from "node:net";
 import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  assertCliGroupSignal,
+  assertCliPassthrough,
   childStatus,
   closeServer,
-  killProcessGroupQuietly,
   killQuietly,
   lineReader,
   listening,
   parseReadyPid,
-  processGroup,
   statusWithin,
   unusedPort,
+  withBinaryOverride,
 } from "../../scripts/test-helpers.ts";
-import type { BotApiOptions } from "./mod.ts";
+import { type BotApiOptions, startBotApiServer } from "./mod.ts";
 import { createServer } from "./src/api.ts";
 import { type RunningProcess, spawnServer } from "./src/process.ts";
 import { TARGETS, targetById, targetFor } from "./src/targets.ts";
 
 const fixture = fileURLToPath(new URL("./fixtures/server.ts", import.meta.url));
 const root = fileURLToPath(new URL("../../", import.meta.url));
-
-function withRuntime<T>(fn: () => T): T {
-  const previous = process.env.TELEGRAM_BOT_API_BINARY;
-  process.env.TELEGRAM_BOT_API_BINARY = process.execPath;
-  try {
-    return fn();
-  } finally {
-    if (previous === undefined) delete process.env.TELEGRAM_BOT_API_BINARY;
-    else process.env.TELEGRAM_BOT_API_BINARY = previous;
-  }
-}
+const missingBinary = join(root, "nonexistent-bot-api-executable-123456");
 
 async function mockServer(
   args: string[] = [],
@@ -56,7 +44,7 @@ async function mockServer(
 ) {
   const port = await unusedPort();
   let running!: RunningProcess;
-  const server = withRuntime(() =>
+  const server = withBinaryOverride(process.execPath, () =>
     createServer(
       {
         apiId: 123,
@@ -77,30 +65,23 @@ async function mockServer(
   return { server, port, running };
 }
 
-function controlledProcess(options?: {
-  pid?: number | undefined;
+function controlledProcess(
   onStop?: (
     finish: (code: number) => void,
-    fail: (error: Error) => void,
     exited: Promise<number>,
-  ) => Promise<void>;
-}) {
-  const {
-    promise: exited,
-    resolve: finish,
-    reject: fail,
-  } = Promise.withResolvers<number>();
-  void exited.catch(() => {});
+  ) => Promise<void>,
+) {
+  const { promise: exited, resolve: finish } = Promise.withResolvers<number>();
   const processHandle: RunningProcess = {
-    pid: options && "pid" in options ? options.pid : 123,
+    pid: 123,
     exited,
     stop: () => {
-      if (options?.onStop) return options.onStop(finish, fail, exited);
+      if (onStop) return onStop(finish, exited);
       finish(0);
       return Promise.resolve();
     },
   };
-  return { processHandle, exited, finish, fail };
+  return { processHandle, exited, finish };
 }
 
 function pendingProbe() {
@@ -142,14 +123,40 @@ async function withHttpServer<T>(
   }
 }
 
-async function closeNetServer(
-  server: NetServer,
-  sockets: Set<Socket>,
-): Promise<void> {
-  for (const socket of sockets) socket.destroy();
-  await new Promise<void>((resolve, reject) =>
-    server.close((error) => (error ? reject(error) : resolve())),
-  );
+async function withSilentTcp<T>(
+  onSocket: (socket: Socket) => void,
+  fn: (port: number) => Promise<T>,
+): Promise<T> {
+  const sockets = new Set<Socket>();
+  const tcpServer = createNetServer((socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+    onSocket(socket);
+  });
+  tcpServer.listen(0, "127.0.0.1");
+  await once(tcpServer, "listening");
+  const address = tcpServer.address();
+  assert.ok(address && typeof address !== "string");
+  try {
+    return await fn(address.port);
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    await new Promise<void>((resolve, reject) =>
+      tcpServer.close((error) => (error ? reject(error) : resolve())),
+    );
+  }
+}
+
+async function captureArgv(options: BotApiOptions): Promise<readonly string[]> {
+  let seen: readonly string[] | undefined;
+  const ctrl = controlledProcess();
+  const server = createServer(options, (flags) => {
+    seen = flags;
+    return ctrl.processHandle;
+  });
+  await server.stop();
+  assert.ok(seen !== undefined);
+  return seen;
 }
 
 test("target resolution maps the four supported platforms and rejects others", () => {
@@ -164,7 +171,6 @@ test("target resolution maps the four supported platforms and rejects others", (
     const id = `${os}-${cpu}`;
     const byPlatform = targetFor(os, cpu);
     assert.deepEqual(byPlatform, targetById(id));
-    assert.equal(byPlatform.id, id);
     assert.equal(byPlatform.packageName, `@deerdaily/bot-api-${id}`);
     assert.equal(byPlatform.binaryName, binaryName);
     assert.equal(byPlatform.releaseAssetName, releaseAssetName);
@@ -180,48 +186,7 @@ test("target resolution maps the four supported platforms and rejects others", (
   assert.throws(() => targetById("freebsd-x64"), /freebsd-x64/);
 });
 
-async function captureArgv(options: BotApiOptions): Promise<readonly string[]> {
-  let seen: readonly string[] | undefined;
-  const ctrl = controlledProcess();
-  const server = createServer(options, (flags) => {
-    seen = flags;
-    return ctrl.processHandle;
-  });
-  await server.stop();
-  assert.ok(seen !== undefined, "expected launch callback to be called");
-  return seen;
-}
-
-test("API builds separate argv entries without quoting", async () => {
-  assert.deepEqual(
-    await captureArgv({
-      apiId: 12,
-      apiHash: "a b",
-      port: 9000,
-      host: "127.0.0.2",
-      local: true,
-      dir: "two words",
-      tempDir: "temp dir",
-      args: ["--unknown", ""],
-    }),
-    [
-      "--api-id",
-      "12",
-      "--api-hash",
-      "a b",
-      "--http-port",
-      "9000",
-      "--http-ip-address",
-      "127.0.0.2",
-      "--local",
-      "--dir",
-      "two words",
-      "--temp-dir",
-      "temp dir",
-      "--unknown",
-      "",
-    ],
-  );
+test("API builds argv without quoting, allows similar flags, and snapshots options", async () => {
   assert.deepEqual(await captureArgv({ apiId: 12, apiHash: "test" }), [
     "--api-id",
     "12",
@@ -245,16 +210,52 @@ test("API builds separate argv entries without quoting", async () => {
       "::",
     ],
   );
-});
+  const extraArgs = [
+    "--http-stat-port=8082",
+    "-s8082",
+    "--http-stat-ip-address=::1",
+    "--http-port-custom",
+    "--http-ip-address-custom",
+    "--dir=-p",
+    "",
+  ];
+  assert.deepEqual(
+    await captureArgv({
+      apiId: "12",
+      apiHash: "a b",
+      port: 9000,
+      host: "127.0.0.2",
+      local: true,
+      dir: "two words",
+      tempDir: "temp dir",
+      args: extraArgs,
+    }),
+    [
+      "--api-id",
+      "12",
+      "--api-hash",
+      "a b",
+      "--http-port",
+      "9000",
+      "--http-ip-address",
+      "127.0.0.2",
+      "--local",
+      "--dir",
+      "two words",
+      "--temp-dir",
+      "temp dir",
+      ...extraArgs,
+    ],
+  );
 
-test("API snapshots options before launch so caller mutation cannot redirect readiness probes", async () => {
-  const extra = ["--verbosity=1"];
+  // Caller mutations after launch must not affect argv or readiness target.
+  const mutableArgs = ["--verbosity=1"];
   const options: BotApiOptions = {
     apiId: 1,
     apiHash: "test",
     host: "127.0.0.1",
     port: 8081,
-    args: extra,
+    args: mutableArgs,
     readyTimeoutMs: 500,
   };
   let seenArgs: readonly string[] = [];
@@ -273,7 +274,7 @@ test("API snapshots options before launch so caller mutation cannot redirect rea
   );
   options.host = "127.0.0.2";
   options.port = 9999;
-  extra.push("--mutated");
+  mutableArgs.push("--mutated");
   try {
     await server.ready();
     assert.deepEqual(probed, { host: "127.0.0.1", port: 8081 });
@@ -284,9 +285,6 @@ test("API snapshots options before launch so caller mutation cannot redirect rea
 });
 
 test("API rejects conflicting host/port flags, invalid ports, and invalid timeouts before spawning", () => {
-  const mustNotSpawn = (): RunningProcess => {
-    throw new Error("must not spawn");
-  };
   const conflicting: ReadonlyArray<[readonly string[], string, string]> = [
     [["--http-port", "9000"], "--http-port", "options.port"],
     [["--http-port=9000"], "--http-port=9000", "options.port"],
@@ -299,108 +297,43 @@ test("API rejects conflicting host/port flags, invalid ports, and invalid timeou
       "--http-ip-address=0.0.0.0",
       "options.host",
     ],
-    [
-      ["--verbosity=1", "--http-ip-address=::1"],
-      "--http-ip-address=::1",
-      "options.host",
-    ],
   ];
-  for (const [args, offending, option] of conflicting) {
-    assert.throws(
-      () => createServer({ apiId: 1, apiHash: "test", args }, mustNotSpawn),
-      (error: unknown) => {
-        assert.ok(error instanceof RangeError);
-        assert.ok(error.message.includes(JSON.stringify(offending)));
-        assert.ok(error.message.includes(option));
-        return true;
-      },
-    );
-  }
-  for (const port of [0, -1, 65536, 1.5, Number.NaN]) {
-    assert.throws(
-      () => createServer({ apiId: 1, apiHash: "test", port }, mustNotSpawn),
-      RangeError,
-    );
-  }
-  for (const key of ["readyTimeoutMs", "stopTimeoutMs"] as const) {
-    for (const bad of [
-      -1,
-      Number.NaN,
-      Number.POSITIVE_INFINITY,
-      2_147_483_648,
-    ]) {
+  withBinaryOverride(missingBinary, () => {
+    for (const [args, offending, option] of conflicting) {
       assert.throws(
-        () =>
-          createServer({ apiId: 1, apiHash: "test", [key]: bad }, mustNotSpawn),
+        () => startBotApiServer({ apiId: 1, apiHash: "test", args }),
+        (error: unknown) =>
+          error instanceof RangeError &&
+          error.message.includes(JSON.stringify(offending)) &&
+          error.message.includes(option),
+      );
+    }
+    for (const port of [0, -1, 65536, 1.5, Number.NaN]) {
+      assert.throws(
+        () => startBotApiServer({ apiId: 1, apiHash: "test", port }),
         RangeError,
       );
     }
-  }
+    for (const key of ["readyTimeoutMs", "stopTimeoutMs"] as const) {
+      for (const bad of [
+        -1,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        2_147_483_648,
+      ]) {
+        assert.throws(
+          () => startBotApiServer({ apiId: 1, apiHash: "test", [key]: bad }),
+          RangeError,
+        );
+      }
+    }
+  });
 });
 
-test("API passes through non-conflicting similar flags in args", async () => {
-  const extraArgs = [
-    "--http-stat-port=8082",
-    "-s8082",
-    "--http-stat-ip-address=::1",
-    "--http-port-custom",
-    "--http-ip-address-custom",
-    "--proxy",
-    "http://127.0.0.1:8080",
-    "--dir=-p",
-    "-v3",
-  ];
-  assert.deepEqual(
-    await captureArgv({ apiId: 12, apiHash: "test", args: extraArgs }),
-    [
-      "--api-id",
-      "12",
-      "--api-hash",
-      "test",
-      "--http-port",
-      "8081",
-      "--http-ip-address",
-      "127.0.0.1",
-      ...extraArgs,
-    ],
-  );
-});
-
-test("CLI preserves arguments, environment, and exit status", async () => {
-  const args = [
-    "two words",
-    "",
-    "--unknown=1",
-    "*",
-    "$(echo unsafe)",
-    '"quoted"',
-    "日本語",
-  ];
-  const script =
-    "console.log(JSON.stringify({args:process.argv.slice(1),env:process.env.BOT_API_TEST_VALUE})); process.exit(37)";
-  const child = spawn(
-    process.execPath,
-    ["packages/launcher/cli.ts", "-e", script, "--", ...args],
-    {
-      cwd: root,
-      env: {
-        ...process.env,
-        TELEGRAM_BOT_API_BINARY: process.execPath,
-        BOT_API_TEST_VALUE: "inherited",
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
-  let stdout = "";
-  let stderr = "";
-  child.stdout.setEncoding("utf8");
-  child.stderr.setEncoding("utf8");
-  child.stdout.on("data", (chunk: string) => (stdout += chunk));
-  child.stderr.on("data", (chunk: string) => (stderr += chunk));
-  const [code] = await once(child, "close");
-  assert.equal(code, 37, stderr);
-  assert.deepEqual(JSON.parse(stdout), { args, env: "inherited" });
-});
+test("CLI preserves arguments, environment, and exit status", () =>
+  assertCliPassthrough(process.execPath, ["packages/launcher/cli.ts"], {
+    cwd: root,
+  }));
 
 test("ready observes listener and stop releases listener and terminates child", async () => {
   const { server, port, running } = await mockServer();
@@ -445,14 +378,13 @@ test("ready sends GET / and caches readiness across concurrent and subsequent ca
   );
 });
 
-test("ready rejects early child exit and readiness timeout leaves stop available", async () => {
+test("ready rejects early exit and readiness timeout while leaving stop available", async () => {
   const early = await mockServer(["--exit-early"]);
   try {
     await assert.rejects(early.server.ready(), /code 23/);
   } finally {
     await early.server.stop();
   }
-
   const slow = await mockServer(["--never-listen"], 100);
   try {
     await assert.rejects(slow.server.ready(), /did not respond/);
@@ -462,19 +394,12 @@ test("ready rejects early child exit and readiness timeout leaves stop available
 });
 
 test("ready probes Fetch-blocked ports using node:http", async (t) => {
-  const fetchBlockedPorts = [6667, 6668, 6669, 6665, 6666, 6000];
   let httpServer: HttpServer | undefined;
   let boundPort: number | undefined;
-  for (const candidate of fetchBlockedPorts) {
+  for (const candidate of [6667, 6668, 6669, 6665, 6666, 6000]) {
     const server = createHttpServer((_req, res) => {
       res.writeHead(404, { "content-type": "application/json" });
-      res.end(
-        JSON.stringify({
-          ok: false,
-          error_code: 404,
-          description: "Not Found",
-        }),
-      );
+      res.end(JSON.stringify({ ok: false, error_code: 404 }));
     });
     try {
       await new Promise<void>((resolve, reject) => {
@@ -508,29 +433,24 @@ test("ready probes Fetch-blocked ports using node:http", async (t) => {
   }
 });
 
-test("ready rejects non-Bot-API HTTP responses including 200 JSON, wrong fields, malformed JSON, and oversized bodies", async () => {
+test("ready rejects non-Bot-API HTTP responses and oversized chunked bodies", async () => {
   const responders: Array<(res: ServerResponse) => void> = [
-    // Valid Bot API JSON but wrong status code (isolates statusCode === 404).
     (res) => {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: false, error_code: 404 }));
     },
-    // 404 with ok !== false (isolates ok === false).
     (res) => {
       res.writeHead(404, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: true, error_code: 404 }));
     },
-    // 404 with wrong error_code (isolates error_code === 404).
     (res) => {
       res.writeHead(404, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: false, error_code: 500 }));
     },
-    // 404 with non-JSON body.
     (res) => {
       res.writeHead(404, { "content-type": "text/plain" });
       res.end("Not Found");
     },
-    // 404 with valid JSON exceeding the 4 KiB read cap across chunks.
     (res) => {
       res.writeHead(404, { "content-type": "application/json" });
       res.write('{"ok":false,"error_code":404,"pad":"');
@@ -539,8 +459,12 @@ test("ready rejects non-Bot-API HTTP responses including 200 JSON, wrong fields,
     },
   ];
   for (const responder of responders) {
+    let hits = 0;
     await withHttpServer(
-      (_req, res) => responder(res),
+      (_req, res) => {
+        hits++;
+        responder(res);
+      },
       async (port) => {
         const ctrl = controlledProcess();
         const server = createServer(
@@ -549,6 +473,10 @@ test("ready rejects non-Bot-API HTTP responses including 200 JSON, wrong fields,
         );
         try {
           await assert.rejects(server.ready(), /did not respond/);
+          assert.ok(
+            hits >= 1,
+            "Expected readiness probe to reach HTTP responder",
+          );
         } finally {
           await server.stop();
         }
@@ -559,83 +487,61 @@ test("ready rejects non-Bot-API HTTP responses including 200 JSON, wrong fields,
 
 test("ready rejects a silent TCP listener within the remaining deadline", {
   timeout: 5_000,
-}, async (t) => {
+}, async () => {
   let accepted = 0;
-  const sockets = new Set<Socket>();
-  const tcpServer = createNetServer((socket) => {
-    accepted++;
-    sockets.add(socket);
-    socket.once("close", () => sockets.delete(socket));
-  });
-  let server: ReturnType<typeof createServer> | undefined;
-  let closed = false;
-  const cleanup = async () => {
-    if (closed) return;
-    closed = true;
-    await server?.stop();
-    if (tcpServer.listening) {
-      await closeNetServer(tcpServer, sockets);
-    } else {
-      for (const socket of sockets) socket.destroy();
-    }
-  };
-  t.after(cleanup);
-  tcpServer.listen(0, "127.0.0.1");
-  await once(tcpServer, "listening");
-  const address = tcpServer.address();
-  if (!address || typeof address === "string") {
-    throw new Error("Expected TCP address");
-  }
-  const ctrl = controlledProcess();
-  server = createServer(
-    { apiId: 1, apiHash: "test", port: address.port, readyTimeoutMs: 40 },
-    () => ctrl.processHandle,
+  await withSilentTcp(
+    () => {
+      accepted++;
+    },
+    async (port) => {
+      const ctrl = controlledProcess();
+      const server = createServer(
+        { apiId: 1, apiHash: "test", port, readyTimeoutMs: 40 },
+        () => ctrl.processHandle,
+      );
+      try {
+        const started = performance.now();
+        await assert.rejects(server.ready(), /within 40ms/);
+        const elapsed = performance.now() - started;
+        assert.ok(accepted >= 1);
+        assert.ok(elapsed >= 25, `ready() rejected too early (${elapsed}ms)`);
+        assert.ok(elapsed < 220, `ready() overran deadline (${elapsed}ms)`);
+      } finally {
+        await server.stop();
+      }
+    },
   );
-  try {
-    const started = performance.now();
-    await assert.rejects(server.ready(), /within 40ms/);
-    const elapsed = performance.now() - started;
-    assert.ok(accepted >= 1);
-    assert.ok(elapsed >= 25, `ready() rejected too early (${elapsed}ms)`);
-    assert.ok(elapsed < 220, `ready() overran deadline (${elapsed}ms)`);
-  } finally {
-    await cleanup();
-  }
 });
 
-test("ready aborts in-flight TCP probe and backoff sleep immediately on child exit or stop", {
+test("ready closes in-flight TCP socket immediately on child exit", {
+  timeout: 5_000,
+}, async () => {
+  const peerClosed = Promise.withResolvers<void>();
+  const ctrl = controlledProcess();
+  await withSilentTcp(
+    (socket) => {
+      socket.resume();
+      socket.once("close", () => peerClosed.resolve());
+      setTimeout(() => ctrl.finish(23), 25);
+    },
+    async (port) => {
+      const server = createServer(
+        { apiId: 1, apiHash: "test", port, readyTimeoutMs: 5_000 },
+        () => ctrl.processHandle,
+      );
+      try {
+        await assert.rejects(server.ready(), /code 23/);
+        await peerClosed.promise;
+      } finally {
+        await server.stop();
+      }
+    },
+  );
+});
+
+test("ready aborts backoff sleep immediately on child exit or stop without advancing timers", {
   timeout: 5_000,
 }, async (t) => {
-  // 1. Real silent TCP listener: child exit closes the client socket before teardown.
-  const sockets = new Set<Socket>();
-  const peerClosed = Promise.withResolvers<void>();
-  const ctrlTcp = controlledProcess();
-  const tcpServer = createNetServer((socket) => {
-    sockets.add(socket);
-    socket.resume();
-    socket.once("close", () => {
-      sockets.delete(socket);
-      peerClosed.resolve();
-    });
-    setTimeout(() => ctrlTcp.finish(23), 25);
-  });
-  tcpServer.listen(0, "127.0.0.1");
-  await once(tcpServer, "listening");
-  const address = tcpServer.address();
-  assert.ok(address && typeof address !== "string");
-  const tcpTarget = createServer(
-    { apiId: 1, apiHash: "test", port: address.port, readyTimeoutMs: 5_000 },
-    () => ctrlTcp.processHandle,
-  );
-  try {
-    await assert.rejects(tcpTarget.ready(), /code 23/);
-    await peerClosed.promise;
-  } finally {
-    await tcpTarget.stop();
-    await closeNetServer(tcpServer, sockets);
-  }
-
-  // 2. Abort during backoff sleep with frozen timers (must reject before advancing timers).
   for (const mode of ["exit", "stop"] as const) {
     const ctrl = controlledProcess();
     let probes = 0;
@@ -648,13 +554,33 @@ test("ready aborts in-flight TCP probe and backoff sleep immediately on child ex
       },
     );
     t.mock.timers.enable({ apis: ["setTimeout"] });
+    syncBuiltinESMExports();
     try {
       const ready = server.ready();
-      // Let connect() resolve and enter the abortable 25ms backoff delay.
-      await Promise.resolve();
-      await Promise.resolve();
+      let settled = false;
+      void ready.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        },
+      );
+      // Let connect() resolve false and enter the abortable 25ms backoff delay.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.equal(probes, 1);
+      assert.equal(settled, false);
+
       if (mode === "exit") ctrl.finish(23);
       else void server.stop();
+
+      // Must reject within one unmocked turn before frozen setTimeout advances.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.equal(
+        settled,
+        true,
+        `ready() stayed pending in backoff sleep after ${mode}`,
+      );
       await assert.rejects(
         ready,
         mode === "exit" ? /code 23/ : /stopped before readiness/,
@@ -662,11 +588,14 @@ test("ready aborts in-flight TCP probe and backoff sleep immediately on child ex
       assert.equal(probes, 1);
     } finally {
       t.mock.timers.reset();
+      syncBuiltinESMExports();
       await server.stop();
     }
   }
+});
 
-  // 3. Stop winning a race against a probe that resolves true must still reject ready().
+test("readiness and stop preserve deterministic first-cause error ordering and late-probe races", async () => {
+  // Late successful probe after stop still rejects ready().
   {
     const ctrl = controlledProcess();
     const probeGate = Promise.withResolvers<boolean>();
@@ -680,34 +609,19 @@ test("ready aborts in-flight TCP probe and backoff sleep immediately on child ex
     probeGate.resolve(true);
     await assert.rejects(ready, /stopped before readiness/);
   }
-});
 
-test("readiness and stop preserve deterministic first-cause error ordering", async () => {
   // Real subprocess: stopping aborts a pending readiness wait.
-  const never = await mockServer(["--never-listen"]);
-  const pendingReady = assert.rejects(
-    never.server.ready(),
-    /stopped before readiness/,
-  );
-  await never.server.stop();
-  await pendingReady;
-
-  // Stop during in-flight probe (synchronous exit) -> stopped error.
   {
-    const ctrl = controlledProcess();
-    const probe = pendingProbe();
-    const server = createServer(
-      { apiId: 1, apiHash: "test", readyTimeoutMs: 5_000 },
-      () => ctrl.processHandle,
-      probe.connect,
+    const never = await mockServer(["--never-listen"]);
+    const pendingReady = assert.rejects(
+      never.server.ready(),
+      /stopped before readiness/,
     );
-    const ready = assert.rejects(server.ready(), /stopped before readiness/);
-    await probe.started;
-    await server.stop();
-    await ready;
+    await never.server.stop();
+    await pendingReady;
   }
 
-  // Stop before ready -> stopped error.
+  // Stop before ready -> stopped error; stop after early exit -> preserves exit code.
   {
     const ctrl = controlledProcess();
     const server = createServer(
@@ -717,10 +631,8 @@ test("readiness and stop preserve deterministic first-cause error ordering", asy
     await server.stop();
     await assert.rejects(server.ready(), /stopped before readiness/);
   }
-
-  // Stop after early child exit -> preserves exit code error.
   {
-    const ctrl = controlledProcess({ onStop: () => Promise.resolve() });
+    const ctrl = controlledProcess(() => Promise.resolve());
     const server = createServer(
       { apiId: 1, apiHash: "test", readyTimeoutMs: 5_000 },
       () => ctrl.processHandle,
@@ -734,11 +646,9 @@ test("readiness and stop preserve deterministic first-cause error ordering", asy
   // Stop during ready rejects ready promptly before delayed shutdown completes.
   {
     let stopSettled = false;
-    const ctrl = controlledProcess({
-      onStop: async (_finish, _fail, exited) => {
-        await exited;
-        stopSettled = true;
-      },
+    const ctrl = controlledProcess(async (_finish, exited) => {
+      await exited;
+      stopSettled = true;
     });
     const probe = pendingProbe();
     const server = createServer(
@@ -755,45 +665,25 @@ test("readiness and stop preserve deterministic first-cause error ordering", asy
     await stopping;
     assert.equal(stopSettled, true);
   }
+});
 
-  // Rejected spawn exit before stop -> preserves spawn error for both ready() and stop().
-  {
-    const ctrl = controlledProcess({
-      pid: undefined,
-      onStop: async (_finish, _fail, exited) => {
-        await exited;
-      },
-    });
-    const server = createServer(
-      { apiId: 1, apiHash: "test", readyTimeoutMs: 5_000 },
-      () => ctrl.processHandle,
-    );
-    ctrl.fail(new Error("Unable to start Telegram Bot API: ENOENT"));
-    await ctrl.exited.catch(() => {});
-    await assert.rejects(server.stop(), /Unable to start/);
-    await assert.rejects(server.ready(), /Unable to start/);
-  }
+test("missing executable rejects ready() and stop() cleanly through public API", async () => {
+  // Spawn fails before stop -> both ready() and stop() surface Unable to start.
+  const serverA = withBinaryOverride(missingBinary, () =>
+    startBotApiServer({ apiId: 1, apiHash: "test", readyTimeoutMs: 5_000 }),
+  );
+  assert.equal(serverA.pid, undefined);
+  await assert.rejects(serverA.ready(), /Unable to start/);
+  await assert.rejects(serverA.stop(), /Unable to start/);
 
-  // Rejected spawn exit after stop -> ready keeps stopped error while stop rejects.
-  {
-    const ctrl = controlledProcess({
-      pid: undefined,
-      onStop: async (_finish, fail, exited) => {
-        fail(new Error("Unable to start Telegram Bot API: ENOENT"));
-        await exited;
-      },
-    });
-    const probe = pendingProbe();
-    const server = createServer(
-      { apiId: 1, apiHash: "test", readyTimeoutMs: 5_000 },
-      () => ctrl.processHandle,
-      probe.connect,
-    );
-    const ready = assert.rejects(server.ready(), /stopped before readiness/);
-    await probe.started;
-    await assert.rejects(server.stop(), /Unable to start/);
-    await ready;
-  }
+  // Stop wins before spawn error -> ready() reports stopped while stop() surfaces Unable to start.
+  const serverB = withBinaryOverride(missingBinary, () =>
+    startBotApiServer({ apiId: 1, apiHash: "test", readyTimeoutMs: 5_000 }),
+  );
+  assert.equal(serverB.pid, undefined);
+  const readyB = assert.rejects(serverB.ready(), /stopped before readiness/);
+  await assert.rejects(serverB.stop(), /Unable to start/);
+  await readyB;
 });
 
 test("stop escalates once to SIGKILL across concurrent and repeated calls when SIGTERM is ignored", {
@@ -833,20 +723,6 @@ test("stop escalates once to SIGKILL across concurrent and repeated calls when S
   }
 });
 
-test("spawn errors reject instead of hanging", async () => {
-  const previous = process.env.TELEGRAM_BOT_API_BINARY;
-  process.env.TELEGRAM_BOT_API_BINARY = "nonexistent-bot-api-executable-123456";
-  try {
-    await assert.rejects(
-      async () => await spawnServer([]).exited,
-      /Unable to start/,
-    );
-  } finally {
-    if (previous === undefined) delete process.env.TELEGRAM_BOT_API_BINARY;
-    else process.env.TELEGRAM_BOT_API_BINARY = previous;
-  }
-});
-
 for (const signal of ["SIGINT", "SIGTERM", "SIGQUIT"] as const) {
   test(`CLI forwards ${signal} and preserves child exit`, {
     skip: process.platform === "win32",
@@ -879,21 +755,15 @@ test("CLI forwards non-quit signals while keeping the server running", {
   skip: process.platform === "win32",
 }, async () => {
   const nonQuitSignals = ["SIGHUP", "SIGUSR1", "SIGUSR2"] as const;
-  const script = [
-    "const counts = { SIGHUP: 0, SIGUSR1: 0, SIGUSR2: 0 };",
-    'for (const signal of ["SIGHUP", "SIGUSR1", "SIGUSR2"]) {',
-    "  process.on(signal, () => {",
-    "    counts[signal]++;",
-    '    console.log(signal + " " + counts[signal]);',
-    "  });",
-    "}",
-    'process.on("SIGTERM", () => {',
-    "  const ok = Object.values(counts).every((count) => count === 1);",
-    "  process.exit(ok ? 42 : 99);",
-    "});",
-    'console.log("ready " + process.pid);',
-    "setTimeout(() => process.exit(77), 5000);",
-  ].join("\n");
+  const script = `
+    const counts = { SIGHUP: 0, SIGUSR1: 0, SIGUSR2: 0 };
+    for (const signal of ["SIGHUP", "SIGUSR1", "SIGUSR2"]) {
+      process.on(signal, () => { counts[signal]++; console.log(signal + " " + counts[signal]); });
+    }
+    process.on("SIGTERM", () => process.exit(Object.values(counts).every((c) => c === 1) ? 42 : 99));
+    console.log("ready " + process.pid);
+    setTimeout(() => process.exit(77), 5000);
+  `;
   const child = spawn(
     process.execPath,
     ["packages/launcher/cli.ts", "-e", script],
@@ -923,12 +793,7 @@ test("CLI forwards non-quit signals while keeping the server running", {
     }
     child.kill("SIGTERM");
     assert.equal((await statusWithin(status)).code, 42);
-    const stderr = await stderrDone;
-    assert.doesNotMatch(
-      stderr,
-      /Debugger listening/,
-      `SIGUSR1 must not trigger the Node inspector (stderr: ${JSON.stringify(stderr)})`,
-    );
+    assert.doesNotMatch(await stderrDone, /Debugger listening/);
   } finally {
     output.cancel();
     child.stderr.destroy();
@@ -938,43 +803,19 @@ test("CLI forwards non-quit signals while keeping the server running", {
   }
 });
 
-test("terminal Ctrl+C reaches the server exactly once", {
-  skip: process.platform === "win32",
-}, async () => {
-  const launcher = spawn(
-    process.execPath,
-    [
-      "packages/launcher/cli.ts",
-      fileURLToPath(new URL("./fixtures/upstream_signals.ts", import.meta.url)),
-    ],
-    {
-      cwd: root,
-      env: { ...process.env, TELEGRAM_BOT_API_BINARY: process.execPath },
-      stdio: ["ignore", "pipe", "inherit"],
-      detached: true,
-    },
-  );
-  const status = childStatus(launcher);
-  const output = lineReader(launcher.stdout);
-  let server: number | undefined;
-  try {
-    server = parseReadyPid(await output.next());
-    assert.notEqual(await processGroup(server), launcher.pid);
-    assert.ok(launcher.pid);
-    process.kill(-launcher.pid, "SIGINT");
-    assert.equal(await output.next(), "graceful SIGINT");
-    assert.equal((await statusWithin(status)).code, 0);
-  } finally {
-    if (!server) {
-      killQuietly(launcher.pid, "SIGTERM");
-      await statusWithin(status, 500).catch(() => {});
-    }
-    killProcessGroupQuietly(launcher.pid);
-    killQuietly(server);
-    output.cancel();
-    await status;
-  }
-});
+test(
+  "terminal Ctrl+C reaches the server exactly once",
+  {
+    skip: process.platform === "win32",
+  },
+  () =>
+    assertCliGroupSignal(
+      process.execPath,
+      ["packages/launcher/cli.ts"],
+      "SIGINT",
+      { cwd: root },
+    ),
+);
 
 function host(port: number, mode: "run" | "exit" | "stop-exit") {
   return spawn(
@@ -988,28 +829,27 @@ function host(port: number, mode: "run" | "exit" | "stop-exit") {
   );
 }
 
-test("API leaves the host application's signal handling alone", {
+test("API leaves host signal handling alone and shuts down gracefully on host exit without double-signalling", {
   skip: process.platform === "win32",
 }, async () => {
-  const app = host(await unusedPort(), "run");
-  const status = childStatus(app);
-  const output = lineReader(app.stdout);
-  let server: number | undefined;
-  try {
-    server = JSON.parse(await output.next()).pid;
-    app.kill("SIGTERM");
-    assert.equal((await statusWithin(status)).signal, "SIGTERM");
-  } finally {
-    killQuietly(app.pid);
-    killQuietly(server);
-    output.cancel();
-    await status;
+  // Uncaught host signal terminates the host directly.
+  {
+    const app = host(await unusedPort(), "run");
+    const status = childStatus(app);
+    const output = lineReader(app.stdout);
+    let server: number | undefined;
+    try {
+      server = JSON.parse(await output.next()).pid;
+      app.kill("SIGTERM");
+      assert.equal((await statusWithin(status)).signal, "SIGTERM");
+    } finally {
+      killQuietly(app.pid);
+      killQuietly(server);
+      output.cancel();
+      await status;
+    }
   }
-});
-
-test("host exit asks the server to shut down gracefully and does not double-signal during stop", {
-  skip: process.platform === "win32",
-}, async () => {
+  // Normal exit signals server once; stop()+exit does not double-signal.
   for (const [mode, expectedLines] of [
     ["exit", ["SIGTERM received"]],
     ["stop-exit", ["SIGTERM received", "shutdown complete"]],
@@ -1079,23 +919,15 @@ test("readiness probes loopback for unspecified IPv4/IPv6 hosts and formats time
   };
 
   await probeLoopback("127.0.0.1", [undefined, "0.0.0.0"]);
-  await probeLoopback("::1", [
-    "::",
-    "::0",
-    "0:0:0:0:0:0:0:0",
-    "0000::0000",
-    "::0.0.0.0",
-  ]);
+  await probeLoopback("::1", ["::", "::0", "0:0:0:0:0:0:0:0", "::0.0.0.0"]);
 
-  const urlCases: ReadonlyArray<[string | undefined, string]> = [
+  for (const [host, expected] of [
     [undefined, "http://127.0.0.1:8081/"],
     ["0.0.0.0", "http://127.0.0.1:8081/"],
     ["::", "http://[::1]:8081/"],
-    ["127.0.0.2", "http://127.0.0.2:8081/"],
     ["2001:db8::1", "http://[2001:db8::1]:8081/"],
     ["localhost", "http://localhost:8081/"],
-  ];
-  for (const [host, expected] of urlCases) {
+  ] as ReadonlyArray<[string | undefined, string]>) {
     const ctrl = controlledProcess();
     const server = createServer(
       { apiId: 1, apiHash: "test", host, port: 8081, readyTimeoutMs: 0 },

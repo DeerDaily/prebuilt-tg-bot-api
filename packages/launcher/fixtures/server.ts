@@ -1,21 +1,27 @@
-import { appendFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import process from "node:process";
 
 const args = process.argv.slice(2);
-const port = Number(args[args.indexOf("--http-port") + 1]);
-const termFileIndex = args.indexOf("--term-file");
-const termFile = termFileIndex >= 0 ? args[termFileIndex + 1] : undefined;
+const flagValue = (name: string): string | undefined => {
+  const index = args.indexOf(name);
+  return index >= 0 ? args[index + 1] : undefined;
+};
+const argvFile = flagValue("--argv-file");
+if (argvFile) writeFileSync(argvFile, JSON.stringify(args));
 if (args.includes("--exit-early")) process.exit(23);
 if (args.includes("--never-listen")) {
   setInterval(() => {}, 1000);
 } else {
+  const port = Number(flagValue("--http-port"));
+  const host = flagValue("--http-ip-address") ?? "127.0.0.1";
+  const termFile = flagValue("--term-file");
   const server = createServer((_req, res) => {
     res.writeHead(404, { "content-type": "application/json" });
     // Omit description to exercise the minimal two-field readiness contract.
     res.end(JSON.stringify({ ok: false, error_code: 404 }));
   });
-  server.listen(port, "127.0.0.1");
+  server.listen(port, host);
   const shutdown = () => {
     server.close();
   };

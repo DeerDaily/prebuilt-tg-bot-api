@@ -12,7 +12,7 @@
     "lint:fix": "biome check --write .",
     "format": "biome format --write .",
     "format:check": "biome format .",
-    "test": "node --test packages/launcher/launcher_test.ts \"scripts/*_test.ts\" && npm run build:launcher && node --test scripts/node-launcher-test.mjs",
+    "test": "node --test packages/launcher/launcher_test.ts \"scripts/*_test.ts\" && npm run build:launcher && node --test scripts/node-launcher-test.ts",
     "verify": "npm run lint && npm run check && npm test",
     "dev": "node packages/launcher/cli.ts",
     "versions": "node scripts/check-versions.ts && node scripts/check-workflows.ts",

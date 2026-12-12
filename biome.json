@@ -16,7 +16,34 @@
   "linter": {
     "enabled": true,
     "rules": {
-      "preset": "recommended"
+      "preset": "recommended",
+      "style": {
+        "noRestrictedImports": {
+          "level": "error",
+          "options": {
+            "paths": {
+              "node:child_process": {
+                "importNames": ["exec", "execSync", "*", "default"],
+                "message": "Avoid shell execution (exec/execSync) and namespace/default child_process imports; use runCommand/command from scripts/command.ts or spawn/execFile with shell: false."
+              },
+              "child_process": {
+                "importNames": ["exec", "execSync", "*", "default"],
+                "message": "Avoid shell execution (exec/execSync) and namespace/default child_process imports; use runCommand/command from scripts/command.ts or spawn/execFile with shell: false."
+              }
+            },
+            "patterns": [
+              {
+                "group": [
+                  "**/packages/launcher/src/**",
+                  "**/dist/npm-launcher/src/**",
+                  "@deerdaily/bot-api/src/**"
+                ],
+                "message": "Import from packages/launcher/mod.ts or @deerdaily/bot-api instead of launcher internals."
+              }
+            ]
+          }
+        }
+      }
     }
   },
   "javascript": {

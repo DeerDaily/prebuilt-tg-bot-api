@@ -149,8 +149,9 @@ Maintainer approval steps:
 
 ## Releasing the launcher (`publish-launcher.yml`)
 
-`publish-launcher.yml` runs on `ubuntu-24.04` only (zero Blacksmith usage) and
-is guarded with `if: github.ref == 'refs/heads/main'`:
+`publish-launcher.yml` uses `ubuntu-24.04` for launcher verification and staging.
+The shared `ci.yml` lint job runs on Groundbox. The release workflow is guarded
+with `if: github.ref == 'refs/heads/main'`:
 
 - **Automatic trigger:** pushing to `main` touching `packages/launcher/**`,
   `scripts/build-npm.ts`, `tsconfig.build.json`, or `tsconfig.json`.
@@ -211,9 +212,9 @@ Silicon for native builds and smoke tests, with static OpenSSL (pinned source
 release, system CA paths) and Homebrew zlib, system libraries, and ad-hoc code
 signing. The build rejects linker warnings about dependencies built for a newer
 macOS than the deployment target. Windows uses native x64 build runners with
-MSVC and vcpkg static dependencies. Ordinary CI and Linux/Windows smoke tests
-currently use GitHub-hosted runners. The upstream source and submodule commits
-are pinned.
+MSVC and vcpkg static dependencies. Ordinary CI uses Groundbox for lint and
+the default Linux, macOS, and Windows checks. Linux and Windows smoke tests
+use GitHub-hosted runners. The upstream source and submodule commits are pinned.
 
 Runner images, distribution package revisions, Homebrew, and the runner's vcpkg
 baseline can evolve; these are repeatable CI recipes, not a claim of

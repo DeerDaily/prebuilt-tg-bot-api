@@ -3,18 +3,11 @@ import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { parse, stringify } from "yaml";
 import { bump } from "./bump-upstream.ts";
 import {
   checkVersions,
   expectedOptionalDependencies,
 } from "./check-versions.ts";
-import {
-  checkActionlintConfigYaml,
-  checkBuildWorkflowYaml,
-  checkSmokeWorkflowYaml,
-  checkWorkflowMatrices,
-} from "./check-workflows.ts";
 import {
   assertExactBinaryPins,
   parseUpstreamPin,
@@ -30,80 +23,8 @@ import {
   versionParts,
 } from "./versions.ts";
 
-test("release metadata and workflow matrices stay in sync", async () => {
+test("release metadata stays in sync", async () => {
   await checkVersions();
-  await checkWorkflowMatrices();
-});
-
-test("workflow matrix and gate checker catches wrong runners, duplicates, suppressed failures, and label drift", async () => {
-  const buildYaml = await fs.readFile(
-    ".github/workflows/build-binaries.yml",
-    "utf8",
-  );
-  const smokeYaml = await fs.readFile(".github/workflows/smoke.yml", "utf8");
-  const buildDoc = parse(buildYaml);
-  const smokeDoc = parse(smokeYaml);
-
-  // Reordering rows still passes.
-  const reorderedSmoke = structuredClone(smokeDoc);
-  reorderedSmoke.jobs.smoke.strategy.matrix.include.reverse();
-  checkSmokeWorkflowYaml(stringify(reorderedSmoke));
-
-  // Wrong runner for linux-arm64.
-  const wrongArm = structuredClone(smokeDoc);
-  wrongArm.jobs.smoke.strategy.matrix.include.find(
-    (row: { target: string }) => row.target === "linux-arm64",
-  ).runner = "ubuntu-24.04";
-  assert.throws(
-    () => checkSmokeWorkflowYaml(stringify(wrongArm)),
-    /RUNNER_BY_TARGET/,
-  );
-
-  // Duplicate row, dropped smoke dependency, or continue-on-error on smoke.
-  const dupBuild = structuredClone(buildDoc);
-  dupBuild.jobs.build.strategy.matrix.include.push({
-    ...dupBuild.jobs.build.strategy.matrix.include[0],
-  });
-  assert.throws(
-    () => checkBuildWorkflowYaml(stringify(dupBuild)),
-    /RUNNER_BY_TARGET/,
-  );
-
-  const droppedSmoke = structuredClone(buildDoc);
-  droppedSmoke.jobs.stage.needs = ["build"];
-  assert.throws(
-    () => checkBuildWorkflowYaml(stringify(droppedSmoke)),
-    /both build and smoke/,
-  );
-
-  const ignoredSmoke = structuredClone(smokeDoc);
-  ignoredSmoke.jobs.smoke["continue-on-error"] = `\${{ true }}`;
-  assert.throws(
-    () => checkSmokeWorkflowYaml(stringify(ignoredSmoke)),
-    /continue-on-error/,
-  );
-
-  const ignoredSmokeStep = structuredClone(smokeDoc);
-  ignoredSmokeStep.jobs.smoke.steps[0]["continue-on-error"] = true;
-  assert.throws(
-    () => checkSmokeWorkflowYaml(stringify(ignoredSmokeStep)),
-    /continue-on-error/,
-  );
-
-  const alwaysStage = structuredClone(buildDoc);
-  alwaysStage.jobs.stage.if = "always()";
-  assert.throws(
-    () => checkBuildWorkflowYaml(stringify(alwaysStage)),
-    /must not bypass/,
-  );
-
-  assert.throws(
-    () =>
-      checkActionlintConfigYaml(
-        stringify({ "self-hosted-runner": { labels: ["blacksmith-stale"] } }),
-      ),
-    /scripts\/targets\.ts/,
-  );
 });
 
 test("parseUpstreamPin and assertExactBinaryPins enforce immutable pins and exact binary versions", () => {

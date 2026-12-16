@@ -48,19 +48,17 @@ runtime libc detection or shell probe is required.
 - **Linux:** fully static musl servers work on both glibc and musl hosts. Ship
   one package per CPU (`linux-x64`, `linux-arm64`) with no `"libc"` constraint,
   avoiding redundant `-musl` packages and runtime libc detection. Native x64 and
-  arm64 Blacksmith runners handle native builds without cross-toolchain
-  complexity (ordinary CI and smoke tests stay on GitHub-hosted runners).
-- **macOS:** support Apple Silicon only, using Blacksmith macOS 15 runners for
-  native builds and smoke tests (ordinary CI stays on GitHub-hosted `macos-15`).
-  Intel macOS is no longer supported. Link OpenSSL/zlib statically; keep the
-  system C/C++ frameworks. Target macOS 15+, matching the native CI runners and
-  Homebrew bottles. Reject linker warnings about dependencies built for a newer
-  macOS. Ad-hoc signing provides a valid code signature, not notarization or
-  automatic quarantine removal. Document the `xattr` fallback honestly.
+  arm64 runners handle native builds without cross-toolchain complexity (see
+  `.github/workflows/` for current runner assignments).
+- **macOS:** support Apple Silicon only, targeting macOS 15+ to match native CI
+  runners and Homebrew bottles. Intel macOS is no longer supported. Link
+  OpenSSL/zlib statically; keep the system C/C++ frameworks. Reject linker
+  warnings about dependencies built for a newer macOS. Ad-hoc signing provides a
+  valid code signature, not notarization or automatic quarantine removal.
+  Document the `xattr` fallback honestly.
 - **Windows:** upstream explicitly documents MSVC/vcpkg builds. Keep x64 in the
-  build and smoke matrix using Blacksmith Windows runners for native builds
-  (ordinary CI and smoke tests stay on GitHub-hosted `windows-latest`); success
-  is required before publication. Use static vcpkg dependencies and terminate
+  build and smoke matrix; success is required before publication. Use static
+  vcpkg dependencies and terminate
   the child for supported console shutdown signals. Windows arm64 is outside the
   agreed native matrix. Set `CMAKE_POLICY_DEFAULT_CMP0091=NEW` before
   configuration and verify the resulting executable imports no VC runtime,

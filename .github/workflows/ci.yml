@@ -48,7 +48,7 @@ jobs:
       - run: npm install --global npm@12
       - name: Verify pre-install CI scripts import without dependencies
         if: runner.os == 'Linux'
-        run: node --input-type=module -e 'await import("./scripts/upstream-watch.ts"); await import("./scripts/stage-binaries.ts")'
+        run: node --input-type=module -e 'await import("./scripts/targets.ts"); await import("./scripts/upstream-watch.ts"); await import("./scripts/stage-binaries.ts")'
       - run: npm ci --ignore-scripts
       - run: npm run verify
       - name: Validate npm package against unpublished dependency fixtures

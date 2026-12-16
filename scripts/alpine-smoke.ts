@@ -8,9 +8,9 @@ import { runCommand } from "./command.ts";
 import { readPackedPackages, readSourceLauncherManifest } from "./manifests.ts";
 import { installFromTestRegistry, testRegistry } from "./registry.ts";
 import { PACKAGES_DIR } from "./release.ts";
-import { hostSmokeTarget, LAUNCHER_PACKAGE } from "./targets.ts";
+import { assertHostTarget, LAUNCHER_PACKAGE } from "./targets.ts";
 
-const target = hostSmokeTarget();
+const target = assertHostTarget();
 assert.equal(
   target.os,
   "linux",

@@ -26,21 +26,34 @@ jobs:
     strategy:
       fail-fast: false
       # Linux builds are fully static and serve both glibc and musl hosts.
-      matrix:
+      matrix: &native-targets
         include:
           - target: linux-x64
-            runner: blacksmith-8vcpu-ubuntu-2404
+            build_runner: blacksmith-8vcpu-ubuntu-2404
+            smoke_runner: ubuntu-24.04
           - target: linux-arm64
-            runner: blacksmith-16vcpu-ubuntu-2404-arm
+            build_runner: blacksmith-16vcpu-ubuntu-2404-arm
+            smoke_runner: ubuntu-24.04-arm
           - target: darwin-arm64
-            runner: blacksmith-6vcpu-macos-15
+            build_runner: blacksmith-6vcpu-macos-15
+            smoke_runner: blacksmith-6vcpu-macos-15
           - target: win32-x64
-            runner: blacksmith-8vcpu-windows-2025
-    runs-on: ${{ matrix.runner }}
+            build_runner: blacksmith-8vcpu-windows-2025
+            smoke_runner: windows-latest
+    runs-on: ${{ matrix.build_runner }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - name: Verify build target
+        shell: bash
+        env:
+          BOT_API_TARGET: ${{ matrix.target }}
+        run: |
+          node --input-type=module -e 'import { assertHostTarget } from "./scripts/targets.ts"; assertHostTarget()'
       - name: Read upstream pin
         id: pin
         shell: bash
@@ -78,7 +91,55 @@ jobs:
           retention-days: 14
   smoke:
     needs: build
-    uses: ./.github/workflows/smoke.yml
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: *native-targets
+    runs-on: ${{ matrix.smoke_runner }}
+    env:
+      BOT_API_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm install --global npm@12
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: native-*
+          path: artifacts
+      - name: Assemble local npm packages
+        run: node scripts/assemble.ts
+      - name: Check Windows static dependency linkage
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+          $vs = & $vswhere -latest -property installationPath
+          $dumpbin = Get-ChildItem "$vs/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe" | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $dumpbin) { throw 'Cannot locate dumpbin for dependency validation' }
+          $dependencies = & $dumpbin /dependents artifacts/native-win32-x64/telegram-bot-api.exe
+          if ($LASTEXITCODE) { throw 'Cannot inspect executable imports' }
+          $dependencies | Write-Output
+          if ($dependencies -match '(?i)(vcruntime|msvcp|libssl|libcrypto|zlib).*\.dll') {
+            throw 'Native server unexpectedly requires a redistributable runtime or shared OpenSSL/zlib'
+          }
+      - name: Test installed npm launcher
+        run: node scripts/smoke.ts
+      - name: Set up Deno
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: "^2.9.0"
+      - name: Test installed npm launcher with Deno
+        run: node scripts/deno-smoke.ts
+      - name: Test Linux server under Alpine with Node
+        if: startsWith(matrix.target, 'linux-')
+        run: |
+          docker run --rm -e BOT_API_TARGET -v "$PWD:/work" -w /work node:24-alpine node scripts/alpine-smoke.ts
   stage:
     needs: [build, smoke]
     if: github.ref == 'refs/heads/main'

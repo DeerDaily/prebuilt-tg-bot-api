@@ -13,7 +13,7 @@ import {
 import { configureDenoTestRegistry, testRegistry } from "./registry.ts";
 import { PACKAGES_DIR } from "./release.ts";
 import {
-  hostSmokeTarget,
+  assertHostTarget,
   LAUNCHER_PACKAGE,
   type TargetInfo,
 } from "./targets.ts";
@@ -169,7 +169,7 @@ async function main(): Promise<void> {
   if (process.env.CI !== "true") {
     throw new Error("Native smoke tests are CI-only");
   }
-  const target = hostSmokeTarget();
+  const target = assertHostTarget();
   const pin = await readUpstreamPin("upstream.json");
   const launcher = await readSourceLauncherManifest(
     "packages/launcher/package.json",

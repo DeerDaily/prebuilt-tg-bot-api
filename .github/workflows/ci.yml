@@ -14,11 +14,17 @@ permissions:
   contents: read
 jobs:
   lint:
-    runs-on: ubuntu-24.04
+    runs-on: groundbox-4vcpu
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Install ShellCheck if missing
+        run: |
+          if ! command -v shellcheck >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y shellcheck
+          fi
       - name: Lint shell scripts with shellcheck
         run: git ls-files -z '*.sh' | xargs -0 shellcheck
       - name: Lint GitHub Actions workflows with actionlint
@@ -35,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.os || '["ubuntu-24.04", "macos-15", "windows-latest"]') }}
+        os: ${{ fromJSON(inputs.os || '["groundbox-4vcpu", "groundbox-macos-6vcpu", "groundbox-windows-4vcpu"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

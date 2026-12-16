@@ -150,7 +150,7 @@ export function checkActionlintConfigYaml(
     ),
   ].sort();
   assert.deepEqual(
-    [...labels].sort(),
+    labels.filter((label) => !label.startsWith("groundbox-")).sort(),
     expected,
     `${source}: self-hosted-runner.labels must match blacksmith-* runners in scripts/targets.ts`,
   );

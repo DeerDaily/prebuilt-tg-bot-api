@@ -4,3 +4,6 @@ self-hosted-runner:
     - blacksmith-16vcpu-ubuntu-2404-arm
     - blacksmith-6vcpu-macos-15
     - blacksmith-8vcpu-windows-2025
+    - groundbox-4vcpu
+    - groundbox-macos-6vcpu
+    - groundbox-windows-4vcpu

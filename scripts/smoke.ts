@@ -12,7 +12,7 @@ import {
 } from "./manifests.ts";
 import { installFromTestRegistry, testRegistry } from "./registry.ts";
 import { PACKAGES_DIR } from "./release.ts";
-import { hostSmokeTarget, LAUNCHER_PACKAGE } from "./targets.ts";
+import { assertHostTarget, LAUNCHER_PACKAGE } from "./targets.ts";
 
 async function help(
   program: string,
@@ -30,7 +30,7 @@ async function help(
 if (process.env.CI !== "true") {
   throw new Error("Native smoke tests are CI-only");
 }
-const target = hostSmokeTarget();
+const target = assertHostTarget();
 const pin = await readUpstreamPin("upstream.json");
 const launcher = await readSourceLauncherManifest(
   "packages/launcher/package.json",

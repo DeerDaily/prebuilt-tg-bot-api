@@ -211,6 +211,7 @@ test("pre-install CI scripts transitively use only static Node built-in and rela
 
   const visited = new Set<string>();
   const queue = [
+    resolve("scripts/targets.ts"),
     resolve("scripts/upstream-watch.ts"),
     resolve("scripts/stage-binaries.ts"),
   ];

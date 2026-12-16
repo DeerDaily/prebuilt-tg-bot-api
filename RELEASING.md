@@ -116,7 +116,7 @@ Pipeline stages:
 1. **`build` (Blacksmith runners):** Compiles unmodified `tdlib/telegram-bot-api`
    for `linux-x64`, `linux-arm64`, `darwin-arm64`, and `win32-x64`, verifies
    `--help`, and uploads `native-<target>` artifacts.
-2. **`smoke` (`smoke.yml`):** Assembles packages, checks Windows static MSVC
+2. **`smoke`:** Assembles packages, checks Windows static MSVC
    linkage, runs Node install + `--help` + HTTP smoke, runs Deno `npm:` CLI and
    `startBotApiServer()` smoke (`--no-prompt`, `TELEGRAM_BOT_API_BINARY` unset),
    and runs Alpine/musl smoke for Linux targets.
@@ -203,18 +203,17 @@ Maintainer approval steps:
 
 ## Build environment and verification
 
-Linux uses native x64/arm64 Blacksmith runners (`blacksmith-8vcpu-ubuntu-2404`
-and `blacksmith-16vcpu-ubuntu-2404-arm`) for native builds with Alpine 3.22 and
-static OpenSSL, zlib, musl, and compiler runtimes. Each Linux package omits
-`"libc"` so the same static binary serves both glibc and musl hosts. macOS
-targets 15+ on Apple Silicon using `blacksmith-6vcpu-macos-15` for native builds
-and smoke tests (ordinary CI uses `macos-15`), with static OpenSSL (pinned
-source release, system CA paths) and Homebrew zlib, system libraries, and ad-hoc
-code signing. The build rejects linker warnings about dependencies built for a
-newer macOS than the deployment target. Windows uses
-`blacksmith-8vcpu-windows-2025` for native builds with MSVC and vcpkg static
-dependencies. Ordinary CI and Linux/Windows smoke tests remain on GitHub-hosted
-runners. The upstream source and submodule commits are pinned.
+Runner assignments live in `.github/workflows/` (not duplicated here). Linux
+uses native x64/arm64 build runners with Alpine 3.22 and static OpenSSL, zlib,
+musl, and compiler runtimes. Each Linux package omits `"libc"` so the same
+static binary serves both glibc and musl hosts. macOS targets 15+ on Apple
+Silicon for native builds and smoke tests, with static OpenSSL (pinned source
+release, system CA paths) and Homebrew zlib, system libraries, and ad-hoc code
+signing. The build rejects linker warnings about dependencies built for a newer
+macOS than the deployment target. Windows uses native x64 build runners with
+MSVC and vcpkg static dependencies. Ordinary CI and Linux/Windows smoke tests
+currently use GitHub-hosted runners. The upstream source and submodule commits
+are pinned.
 
 Runner images, distribution package revisions, Homebrew, and the runner's vcpkg
 baseline can evolve; these are repeatable CI recipes, not a claim of

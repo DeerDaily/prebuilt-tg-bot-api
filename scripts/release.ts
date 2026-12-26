@@ -572,7 +572,7 @@ export function assertLauncherReleaseContext(
   if (dryRun && env.GITHUB_REF === "refs/heads/main") {
     return assertMainReleaseContext(dryRun, env);
   }
-  return assertReleaseContext(`refs/tags/launcher-v${version}`, dryRun, env);
+  return assertReleaseContext(`refs/tags/v${version}`, dryRun, env);
 }
 
 function assertReleaseContext(

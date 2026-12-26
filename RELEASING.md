@@ -152,12 +152,12 @@ Maintainer approval steps:
 1. Merge the launcher version bump and wait for the **CI** push run on
    `main` to pass for that commit. Confirm all four pinned binary packages are
    live on npm. A successful PR check alone is insufficient.
-2. Check out that commit and push a new tag manually. The tag must match
-   the version in `packages/launcher/package.json` exactly.
+2. Check out that commit and push a new tag manually. Use `vX.Y.Z`, where
+   `X.Y.Z` matches `packages/launcher/package.json` exactly (e.g. `v0.1.0`).
 
    ```sh
    version=$(node -p "require('./packages/launcher/package.json').version")
-   tag="launcher-v$version"
+   tag="v$version"
    git tag "$tag" && git push origin "refs/tags/$tag"
    ```
 

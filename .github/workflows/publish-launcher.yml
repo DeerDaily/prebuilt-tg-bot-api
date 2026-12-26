@@ -1,7 +1,7 @@
 name: Publish launcher
 on:
   push:
-    tags: ["launcher-v*"]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   workflow_dispatch:
     inputs:
       dry_run:
@@ -25,13 +25,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DRY_RUN: ${{ inputs.dry_run == true }}
         run: |
-          case "$GITHUB_REF:$DRY_RUN" in
-            refs/tags/launcher-v*:*|refs/heads/main:true) ;;
-            *)
-              echo "::error::Select a launcher-v<version> tag or enable dry_run on main."
-              exit 1
-              ;;
-          esac
+          if [[ ! "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
+             [[ "$GITHUB_REF:$DRY_RUN" != refs/heads/main:true ]]; then
+            echo "::error::Select a vX.Y.Z tag or enable dry_run on main."
+            exit 1
+          fi
 
           result=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
             -f branch=main -f event=push -f head_sha="$GITHUB_SHA" \

@@ -703,6 +703,14 @@ test("assertMainReleaseContext enforces CI, repo, main ref, SHA, forbidden token
 
 test("launcher staging requires the exact version tag, with main allowed only for dry runs", () => {
   const main = validEnv();
+  assert.throws(
+    () =>
+      assertLauncherReleaseContext("01.0.0", false, {
+        ...main,
+        GITHUB_REF: "refs/tags/v01.0.0",
+      }),
+    /canonical/,
+  );
   const env = { ...main, GITHUB_REF: "refs/tags/v0.1.0" };
   assert.equal(
     assertLauncherReleaseContext("0.1.0", true, main).commit,

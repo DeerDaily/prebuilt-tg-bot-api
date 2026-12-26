@@ -75,7 +75,9 @@ test("stageLauncherPackage blocks in real and dry-run modes when any single pinn
           readTarball: () => Promise.resolve(bytes),
           writeSummary: h.writeSummary,
         }),
-        /Missing from npm/,
+        {
+          message: `Cannot stage ${pkg.name}@${pkg.version}. Missing from npm: ${missingName}@10.3.0`,
+        },
       );
       assert.equal(h.commands.length, 0);
       assert.deepEqual(
@@ -86,37 +88,34 @@ test("stageLauncherPackage blocks in real and dry-run modes when any single pinn
         ].sort(),
       );
       assert.deepEqual(h.summary?.outcomes, []);
-      assert.ok(h.summary?.notes?.join("\n").includes(`${missingName}@10.3.0`));
+      assert.ok(
+        h.summary?.notes?.join("\n").includes(`\`${missingName}@10.3.0\``),
+      );
     }
   }
 });
 
-test("stageLauncherPackage treats live versions as no-op without checking binaries and distinguishes changed bytes", async () => {
-  for (const { integrity, expectBumpReminder } of [
-    { integrity: pkg.integrity, expectBumpReminder: false },
-    { integrity: "sha512-different", expectBumpReminder: true },
-  ]) {
+test("live launchers require matching integrity before skipping staging", async () => {
+  for (const dryRun of [false, true] as const) {
     const h = createHarness();
-    const outcome = await stageLauncherPackage(pkg, "10.3.0", {
-      dryRun: false,
-      stage: h.stage,
-      lookup: (item) => {
-        h.lookups.push(item.name);
-        return Promise.resolve(liveEntry(item.name, item.version, integrity));
-      },
-      readTarball: () => Promise.resolve(bytes),
-      writeSummary: h.writeSummary,
-    });
+    const check = (integrity: string) =>
+      stageLauncherPackage(pkg, "10.3.0", {
+        ...(dryRun ? { dryRun: true } : { dryRun: false, stage: h.stage }),
+        lookup: (item) => {
+          h.lookups.push(item.name);
+          return Promise.resolve(liveEntry(item.name, item.version, integrity));
+        },
+        readTarball: () => Promise.resolve(bytes),
+        writeSummary: h.writeSummary,
+      });
 
+    assert.equal((await check(pkg.integrity)).status, "live");
+    assert.equal(h.summary?.outcomes[0]?.status, "live");
+    await assert.rejects(check("sha512-different"), /different bytes/);
+    assert.equal(h.summary?.outcomes[0]?.status, "error");
+    assert.match(h.summary?.notes?.join("\n") ?? "", /different bytes/);
+    assert.deepEqual(h.lookups, [pkg.name, pkg.name]);
     assert.equal(h.commands.length, 0);
-    assert.deepEqual(h.lookups, [pkg.name]);
-    assert.equal(outcome?.status, "live");
-    const notesText = h.summary?.notes?.join("\n") ?? "";
-    assert.match(notesText, /already live on npm/);
-    assert.equal(
-      /Bump `packages\/launcher\/package\.json`/.test(notesText),
-      expectBumpReminder,
-    );
   }
 });
 

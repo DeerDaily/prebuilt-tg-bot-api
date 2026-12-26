@@ -63,27 +63,25 @@ export async function stageLauncherPackage(
     }
   };
 
-  const existing = await runLookup(() => lookup(launcherPkg));
+  const existing = await runLookup(async () => {
+    const result = await lookup(launcherPkg);
+    if (
+      result.status === "live" &&
+      result.data.dist.integrity !== launcherPkg.integrity
+    ) {
+      throw new Error(
+        `${label} is already live on npm with different bytes. Bump the launcher version before staging changed bytes.`,
+      );
+    }
+    return result;
+  });
   if (existing.status === "live") {
-    const sameBytes = existing.data.dist.integrity === launcherPkg.integrity;
     const outcome: StageOutcome = {
       pkg: launcherPkg,
       status: "live",
-      detail: sameBytes
-        ? "already live on npm (matching integrity)"
-        : "already live on npm (version unchanged; no-op)",
+      detail: "already live on npm (matching integrity)",
     };
-    await io.writeSummary(
-      [outcome],
-      [
-        `\`${label}\` is already live on npm. Exiting cleanly as a no-op.`,
-        ...(sameBytes
-          ? []
-          : [
-              "Bump `packages/launcher/package.json` to release a new launcher version.",
-            ]),
-      ],
-    );
+    await io.writeSummary([outcome]);
     return outcome;
   }
 
@@ -100,7 +98,9 @@ export async function stageLauncherPackage(
         "Approve the staged binary packages with npm 2FA, wait for npm propagation, then re-run `publish-launcher.yml`.",
       ],
     );
-    throw new Error(`Cannot stage ${label}. Missing from npm: ${missingList}`);
+    throw new Error(
+      `Cannot stage ${label}. Missing from npm: ${missing.join(", ")}`,
+    );
   }
 
   const outcome = await stageAbsentPackage(launcherPkg, io);

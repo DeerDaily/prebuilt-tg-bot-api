@@ -13,7 +13,7 @@ import {
   readPackageManifest,
 } from "./manifests.ts";
 import { TARGETS } from "./targets.ts";
-import { binaryVersionPattern } from "./versions.ts";
+import { binaryVersionPattern, versionParts } from "./versions.ts";
 
 export const repository = "DeerDaily/prebuilt-tg-bot-api";
 export const registry = "https://registry.npmjs.org";
@@ -569,6 +569,7 @@ export function assertLauncherReleaseContext(
   dryRun: boolean,
   env: NodeJS.ProcessEnv = process.env,
 ) {
+  versionParts(version);
   if (dryRun && env.GITHUB_REF === "refs/heads/main") {
     return assertMainReleaseContext(dryRun, env);
   }

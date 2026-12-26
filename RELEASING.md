@@ -166,18 +166,23 @@ Maintainer approval steps:
 3. Pushing the new tag starts `publish-launcher.yml`. Its read-only job
    requests the latest `ci.yml` push run on `main` for the exact commit once.
    Missing, unfinished or unsuccessful CI blocks staging. If CI was still
-   running, re-run the launcher workflow after CI passes. Moving a tag fails
-   verification. If the original tag targeted the wrong commit, check pending
-   npm stages, bump the launcher version and push a fresh tag.
+   running, retry launcher staging after CI passes. For a transient CI failure,
+   re-run the original `main` push run. A manual CI dispatch does not satisfy
+   the `event=push` filter. Moving a tag fails verification. If the tag targeted
+   the wrong commit, check pending npm stages, bump the launcher version and
+   push a fresh tag.
 4. The staging job builds and packs the tagged launcher on `ubuntu-24.04`.
-   A tag/version mismatch fails. An already-live launcher version is a no-op.
-   Missing binaries fail with a list of packages to approve before retrying.
+   A tag/version mismatch fails. For an already-live launcher version, matching
+   tarball integrity makes the run a no-op. Different bytes fail verification.
+   For a new version, missing binaries fail the run and the summary lists
+   the packages to approve before retrying.
    Otherwise the job stages the tarball via OIDC and records its stage ID and
    SHA-512 integrity. Review any pending-stage conflict on npm before retrying.
 
 Manual dispatches use the same CI check. To retry staging, select the existing
 tag. To validate without staging, set `dry_run=true` on the tag or on `main`.
-Run either command from the repository checkout.
+Dry runs on `main` also fail if a new launcher version pins any binary
+that is still missing from npm.
 
 ```sh
 gh workflow run publish-launcher.yml --ref "$tag"

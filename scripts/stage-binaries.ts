@@ -155,7 +155,7 @@ async function main(): Promise<void> {
 
   await writeSummary(outcomes, [
     `Draft GitHub Release \`binaries-v${upstream.version}\`: ${draftUrl}`,
-    "After approving all four binary packages on npm with 2FA, publish the draft GitHub Release and push the matching `vX.Y.Z` tag after main CI passes.",
+    "After approving all four binary packages on npm with 2FA, publish the draft GitHub Release. After main CI passes, push the launcher's `vX.Y.Z` tag using the version from `packages/launcher/package.json`.",
   ]);
   console.log(`Staged binaries and prepared draft release: ${draftUrl}`);
 }

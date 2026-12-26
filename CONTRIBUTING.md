@@ -7,8 +7,8 @@ rationale, and [KIV.md](KIV.md) for maintainer follow-ups.
 
 ## Development setup
 
-Use Node 24 to match CI. From a checkout, install development dependencies and
-run:
+Use Node 24 and npm 12 to match CI. On Linux and macOS, the launcher workflow
+test also uses Bash and `jq`. Run these commands from your checkout.
 
 ```sh
 npm ci --ignore-scripts

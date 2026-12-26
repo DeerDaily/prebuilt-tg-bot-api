@@ -91,7 +91,7 @@ from CI:
   `$GITHUB_STEP_SUMMARY`, and creates draft GitHub Release `binaries-v<version>`
   bound to the exact verified bytes (refusing to overwrite conflicting drafts or
   modify published releases).
-- A maintainer pushes `vX.Y.Z` after the tagged commit passes
+- A maintainer pushes `vX.Y.Z` or `vX.Y.Z-build.N` after the commit passes
   push CI on `main`. `publish-launcher.yml` checks that result once and stages
   `@deerdaily/bot-api` only for a matching launcher tag with all four pinned
   binaries live on npm. Maintainers can retry on the tag or dry-run on `main`.

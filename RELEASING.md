@@ -152,8 +152,10 @@ Maintainer approval steps:
 1. Merge the launcher version bump and wait for the **CI** push run on
    `main` to pass for that commit. Confirm all four pinned binary packages are
    live on npm. A successful PR check alone is insufficient.
-2. Check out that commit and push a new tag manually. Use `vX.Y.Z`, where
-   `X.Y.Z` matches `packages/launcher/package.json` exactly (e.g. `v0.1.0`).
+2. Check out that commit and push a new tag manually. Prefix the exact
+   version in `packages/launcher/package.json` with `v`. Stable tags such as
+   `v0.1.0` stage under `latest`. Rebuild tags such as `v0.1.0-build.1` stage
+   under `build` and leave `latest` unchanged.
 
    ```sh
    version=$(node -p "require('./packages/launcher/package.json').version")
@@ -164,7 +166,9 @@ Maintainer approval steps:
 3. Pushing the new tag starts `publish-launcher.yml`. Its read-only job
    requests the latest `ci.yml` push run on `main` for the exact commit once.
    Missing, unfinished or unsuccessful CI blocks staging. If CI was still
-   running, re-run the launcher workflow after CI passes. Keep the tag fixed.
+   running, re-run the launcher workflow after CI passes. Moving a tag fails
+   verification. If the original tag targeted the wrong commit, check pending
+   npm stages, bump the launcher version and push a fresh tag.
 4. The staging job builds and packs the tagged launcher on `ubuntu-24.04`.
    A tag/version mismatch fails. An already-live launcher version is a no-op.
    Missing binaries fail with a list of packages to approve before retrying.

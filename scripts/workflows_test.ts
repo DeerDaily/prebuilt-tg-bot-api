@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import process from "node:process";
 import { test } from "node:test";
 import { parse, stringify } from "yaml";
+import { runCommand } from "./command.ts";
 import { assertHostTarget, TARGETS } from "./targets.ts";
 
 const BUILD_WORKFLOW_PATH = ".github/workflows/build-binaries.yml";
@@ -468,5 +469,49 @@ test("assertHostTarget validates matching, mismatching, missing, and unsupported
     } else {
       process.env.BOT_API_TARGET = previous;
     }
+  }
+});
+
+test("launcher verification accepts new and manually dispatched release tags but rejects moved tags", {
+  skip: process.platform === "win32",
+}, async () => {
+  const workflow = parse(
+    await readFile(".github/workflows/publish-launcher.yml", "utf8"),
+  );
+  assert.deepEqual(workflow.on.push.tags, [
+    "v[0-9]+.[0-9]+.[0-9]+",
+    "v[0-9]+.[0-9]+.[0-9]+-build.[0-9]+",
+  ]);
+  const verify = workflow.jobs.verify;
+  assert.equal(
+    verify.if,
+    "github.event_name == 'workflow_dispatch' || !github.event.deleted",
+  );
+  const step = verify.steps[0];
+  assert.equal(step.env.TAG_CREATED, `\${{ github.event.created }}`);
+  // Exercise the workflow's shell guard with a successful, offline CI lookup.
+  const script = `gh() { echo lookup >&2; echo success; }
+${step.run}`;
+  for (const tag of ["v0.1.0", "v0.1.0-build.1"]) {
+    const check = (event: string, created: string) =>
+      runCommand("bash", ["-e", "-c", script], {
+        env: {
+          GITHUB_REF: `refs/tags/${tag}`,
+          GITHUB_EVENT_NAME: event,
+          TAG_CREATED: created,
+          DRY_RUN: "false",
+        },
+      });
+    for (const result of [
+      await check("push", "true"),
+      await check("workflow_dispatch", ""),
+    ]) {
+      assert.equal(result.code, 0, result.stdout);
+      assert.equal(result.stderr.trim(), "lookup");
+    }
+    const moved = await check("push", "false");
+    assert.notEqual(moved.code, 0);
+    assert.match(moved.stdout, /Moving a release tag/);
+    assert.equal(moved.stderr, "");
   }
 });

@@ -82,7 +82,7 @@ Live publication requires human maintainer npm 2FA and is strictly separated
 from CI:
 
 - GitHub Actions uses stage-only npm Trusted Publishers (`createStagedPackage`
-  only, no `NPM_TOKEN`/`NODE_AUTH_TOKEN`) to auto-stage packages on `main` via
+  only, no `NPM_TOKEN`/`NODE_AUTH_TOKEN`) to stage packages via
   `npm stage publish --access public --provenance`.
 - `build-binaries.yml` triggers on `main` only for explicit native build inputs
   (`upstream.json`, `scripts/build-linux.sh`, `scripts/build-macos.sh`,
@@ -91,10 +91,10 @@ from CI:
   `$GITHUB_STEP_SUMMARY`, and creates draft GitHub Release `binaries-v<version>`
   bound to the exact verified bytes (refusing to overwrite conflicting drafts or
   modify published releases).
-- `publish-launcher.yml` runs on `ubuntu-24.04` only (zero Blacksmith spend),
-  stages `@deerdaily/bot-api` only after all four pinned binary versions are
-  confirmed live on npm, and exits cleanly as a no-op if the launcher version is
-  already live or waiting on binary approval.
+- A maintainer pushes `launcher-v<version>` after the tagged commit passes
+  push CI on `main`. `publish-launcher.yml` checks that result once and stages
+  `@deerdaily/bot-api` only for a matching launcher tag with all four pinned
+  binaries live on npm. Maintainers can retry on the tag or dry-run on `main`.
 - Maintainers approve staged packages with npm 2FA (batch approval in npmjs.com
   Staged Packages or `npm stage approve`) and publish the draft GitHub Release
   after binaries are live.

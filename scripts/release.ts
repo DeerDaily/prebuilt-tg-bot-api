@@ -560,6 +560,25 @@ export function createDeterministicTarGz(
 export function assertMainReleaseContext(
   dryRun: boolean,
   env: NodeJS.ProcessEnv = process.env,
+) {
+  return assertReleaseContext("refs/heads/main", dryRun, env);
+}
+
+export function assertLauncherReleaseContext(
+  version: string,
+  dryRun: boolean,
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  if (dryRun && env.GITHUB_REF === "refs/heads/main") {
+    return assertMainReleaseContext(dryRun, env);
+  }
+  return assertReleaseContext(`refs/tags/launcher-v${version}`, dryRun, env);
+}
+
+function assertReleaseContext(
+  expectedRef: string,
+  dryRun: boolean,
+  env: NodeJS.ProcessEnv,
 ): {
   commit: string;
   runUrl?: string;
@@ -577,8 +596,8 @@ export function assertMainReleaseContext(
   );
   assert.equal(
     env.GITHUB_REF,
-    "refs/heads/main",
-    "Release staging is restricted to refs/heads/main",
+    expectedRef,
+    `Release staging is restricted to ${expectedRef}`,
   );
   for (const key of ["NPM_TOKEN", "NODE_AUTH_TOKEN"]) {
     assert.ok(!env[key], `${key} must not be passed to release jobs`);

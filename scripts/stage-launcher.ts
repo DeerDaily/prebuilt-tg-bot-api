@@ -5,7 +5,7 @@ import { checkVersions } from "./check-versions.ts";
 import { isMain } from "./command.ts";
 import { readBuiltLauncherManifest } from "./manifests.ts";
 import {
-  assertMainReleaseContext,
+  assertLauncherReleaseContext,
   checkPinnedBinariesLive,
   createStageMode,
   type LookupResult,
@@ -36,7 +36,7 @@ export async function stageLauncherPackage(
   launcherPkg: PackageRecord,
   binaryVersion: string,
   io: StageLauncherIo,
-): Promise<StageOutcome | undefined> {
+): Promise<StageOutcome> {
   assert.equal(
     launcherPkg.name,
     LAUNCHER_PACKAGE,
@@ -100,7 +100,7 @@ export async function stageLauncherPackage(
         "Approve the staged binary packages with npm 2FA, wait for npm propagation, then re-run `publish-launcher.yml`.",
       ],
     );
-    return undefined;
+    throw new Error(`Cannot stage ${label}. Missing from npm: ${missingList}`);
   }
 
   const outcome = await stageAbsentPackage(launcherPkg, io);
@@ -124,7 +124,11 @@ export async function stageLauncherPackage(
 
 async function main(): Promise<void> {
   const dryRun = process.env.DRY_RUN === "true";
-  const { commit, runUrl } = assertMainReleaseContext(dryRun);
+  const { pin, launcher: sourceLauncher } = await checkVersions();
+  const { commit, runUrl } = assertLauncherReleaseContext(
+    sourceLauncher.version,
+    dryRun,
+  );
   const writeSummary = (outcomes: StageOutcome[], notes?: string[]) =>
     writeStageSummary({
       title: "Launcher package stage summary",
@@ -133,7 +137,6 @@ async function main(): Promise<void> {
       outcomes,
       notes,
     });
-  const { pin, launcher: sourceLauncher } = await checkVersions();
   await readBuiltLauncherManifest("dist/npm-launcher/package.json", {
     version: sourceLauncher.version,
     binaryVersion: pin.version,
@@ -146,11 +149,7 @@ async function main(): Promise<void> {
     runUrl,
     writeSummary,
   });
-  console.log(
-    outcome
-      ? `${launcherPkg.name}@${launcherPkg.version}: ${outcome.status}`
-      : `Waiting for pinned binary packages (${pin.version}) to be live on npm.`,
-  );
+  console.log(`${launcherPkg.name}@${launcherPkg.version}: ${outcome.status}`);
 }
 
 if (isMain(import.meta)) await main();

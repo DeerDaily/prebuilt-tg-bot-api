@@ -61,21 +61,22 @@ test("stageLauncherPackage blocks in real and dry-run modes when any single pinn
   for (const missingName of binaryNames) {
     for (const dryRun of [false, true] as const) {
       const h = createHarness();
-      const outcome = await stageLauncherPackage(pkg, "10.3.0", {
-        ...(dryRun ? { dryRun: true } : { dryRun: false, stage: h.stage }),
-        lookup: (item) => {
-          h.lookups.push(`${item.name}@${item.version}`);
-          return Promise.resolve(
-            item.name === pkg.name || item.name === missingName
-              ? { status: "absent" }
-              : liveEntry(item.name, item.version),
-          );
-        },
-        readTarball: () => Promise.resolve(bytes),
-        writeSummary: h.writeSummary,
-      });
-
-      assert.equal(outcome, undefined);
+      await assert.rejects(
+        stageLauncherPackage(pkg, "10.3.0", {
+          ...(dryRun ? { dryRun: true } : { dryRun: false, stage: h.stage }),
+          lookup: (item) => {
+            h.lookups.push(`${item.name}@${item.version}`);
+            return Promise.resolve(
+              item.name === pkg.name || item.name === missingName
+                ? { status: "absent" }
+                : liveEntry(item.name, item.version),
+            );
+          },
+          readTarball: () => Promise.resolve(bytes),
+          writeSummary: h.writeSummary,
+        }),
+        /Missing from npm/,
+      );
       assert.equal(h.commands.length, 0);
       assert.deepEqual(
         h.lookups.sort(),

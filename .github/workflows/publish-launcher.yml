@@ -1,33 +1,48 @@
 name: Publish launcher
 on:
   push:
-    branches: [main]
-    paths:
-      - packages/launcher/**
-      - scripts/build-npm.ts
-      - tsconfig.build.json
-      - tsconfig.json
+    tags: ["launcher-v*"]
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Validate and build only; skip npm staging
+        description: Validate without staging (required on main)
         required: false
         type: boolean
         default: false
-permissions:
-  contents: read
+permissions: {}
 concurrency:
   group: publish-launcher
   cancel-in-progress: false
 jobs:
   verify:
-    if: github.ref == 'refs/heads/main'
-    uses: ./.github/workflows/ci.yml
-    with:
-      os: '["ubuntu-24.04"]'
+    if: github.event_name == 'workflow_dispatch' || github.event.created
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    steps:
+      - name: Require successful main CI for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run == true }}
+        run: |
+          case "$GITHUB_REF:$DRY_RUN" in
+            refs/tags/launcher-v*:*|refs/heads/main:true) ;;
+            *)
+              echo "::error::Select a launcher-v<version> tag or enable dry_run on main."
+              exit 1
+              ;;
+          esac
+
+          result=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f branch=main -f event=push -f head_sha="$GITHUB_SHA" \
+            --jq '.workflow_runs | max_by(.run_number) |
+              if .status == "completed" then .conclusion else .status // "missing" end')
+          if [[ "$result" != success ]]; then
+            echo "::error::main push CI for $GITHUB_SHA is $result. Re-run this workflow after CI passes."
+            exit 1
+          fi
   stage:
     needs: verify
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: read

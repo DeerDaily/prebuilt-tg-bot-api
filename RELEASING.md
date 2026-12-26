@@ -149,33 +149,36 @@ Maintainer approval steps:
 
 ## Releasing the launcher (`publish-launcher.yml`)
 
-`publish-launcher.yml` uses `ubuntu-24.04` for launcher verification and staging.
-The shared `ci.yml` lint job runs on Groundbox. The release workflow is guarded
-with `if: github.ref == 'refs/heads/main'`:
+1. Merge the launcher version bump and wait for the **CI** push run on
+   `main` to pass for that commit. Confirm all four pinned binary packages are
+   live on npm. A successful PR check alone is insufficient.
+2. Check out that commit and push a new tag manually. The tag must match
+   the version in `packages/launcher/package.json` exactly.
 
-- **Automatic trigger:** pushing to `main` touching `packages/launcher/**`,
-  `scripts/build-npm.ts`, `tsconfig.build.json`, or `tsconfig.json`.
-- **Manual trigger:** `workflow_dispatch` on `main`, with an optional
-  `dry_run` boolean (default `false`).
+   ```sh
+   version=$(node -p "require('./packages/launcher/package.json').version")
+   tag="launcher-v$version"
+   git tag "$tag" && git push origin "refs/tags/$tag"
+   ```
 
-Pipeline behavior:
+3. Pushing the new tag starts `publish-launcher.yml`. Its read-only job
+   requests the latest `ci.yml` push run on `main` for the exact commit once.
+   Missing, unfinished or unsuccessful CI blocks staging. If CI was still
+   running, re-run the launcher workflow after CI passes. Keep the tag fixed.
+4. The staging job builds and packs the tagged launcher on `ubuntu-24.04`.
+   A tag/version mismatch fails. An already-live launcher version is a no-op.
+   Missing binaries fail with a list of packages to approve before retrying.
+   Otherwise the job stages the tarball via OIDC and records its stage ID and
+   SHA-512 integrity. Review any pending-stage conflict on npm before retrying.
 
-1. Runs `npm ci --ignore-scripts`, `npm run verify`,
-   `node scripts/check-package.ts --no-build`, `node scripts/deno-launcher-test.ts`, and
-   `npm run build:launcher`.
-2. Packs `@deerdaily/bot-api` and checks its status on npm:
-   - **Already live:** exits cleanly (`0`) as a no-op with a summary note (so
-     test/doc changes under `packages/launcher/**` without a version bump never
-     fail `main`).
-   - **Absent, pinned binaries not yet live:** exits cleanly (`0`) with a
-     summary note listing the missing binary packages — approve the binaries on
-     npm first, then re-run `publish-launcher.yml`.
-   - **Absent, all 4 pinned binaries live:** stages `@deerdaily/bot-api` via
-     `npm stage publish --access public --provenance --tag <latest|build>`
-     (unless `dry_run=true`) and writes the stage ID and tarball SHA-512
-     integrity to `$GITHUB_STEP_SUMMARY`.
-   - **Pending-stage conflict:** fails cleanly naming the package and run for
-     maintainer review in npmjs.com Staged Packages.
+Manual dispatches use the same CI check. To retry staging, select the existing
+tag. To validate without staging, set `dry_run=true` on the tag or on `main`.
+Run either command from the repository checkout.
+
+```sh
+gh workflow run publish-launcher.yml --ref "$tag"
+gh workflow run publish-launcher.yml --ref main -f dry_run=true
+```
 
 Maintainer approval steps:
 

@@ -13,7 +13,7 @@ import {
   readPackageManifest,
 } from "./manifests.ts";
 import { TARGETS } from "./targets.ts";
-import { binaryVersionPattern } from "./versions.ts";
+import { binaryVersionPattern, versionParts } from "./versions.ts";
 
 export const repository = "DeerDaily/prebuilt-tg-bot-api";
 export const registry = "https://registry.npmjs.org";
@@ -560,6 +560,26 @@ export function createDeterministicTarGz(
 export function assertMainReleaseContext(
   dryRun: boolean,
   env: NodeJS.ProcessEnv = process.env,
+) {
+  return assertReleaseContext("refs/heads/main", dryRun, env);
+}
+
+export function assertLauncherReleaseContext(
+  version: string,
+  dryRun: boolean,
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  versionParts(version);
+  if (dryRun && env.GITHUB_REF === "refs/heads/main") {
+    return assertMainReleaseContext(dryRun, env);
+  }
+  return assertReleaseContext(`refs/tags/v${version}`, dryRun, env);
+}
+
+function assertReleaseContext(
+  expectedRef: string,
+  dryRun: boolean,
+  env: NodeJS.ProcessEnv,
 ): {
   commit: string;
   runUrl?: string;
@@ -577,8 +597,8 @@ export function assertMainReleaseContext(
   );
   assert.equal(
     env.GITHUB_REF,
-    "refs/heads/main",
-    "Release staging is restricted to refs/heads/main",
+    expectedRef,
+    `Release staging is restricted to ${expectedRef}`,
   );
   for (const key of ["NPM_TOKEN", "NODE_AUTH_TOKEN"]) {
     assert.ok(!env[key], `${key} must not be passed to release jobs`);

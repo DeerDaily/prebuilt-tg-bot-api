@@ -22,11 +22,11 @@ limitations belong in the [README](README.md).
       `@deerdaily/bot-api-linux-x64-musl`,
       `@deerdaily/bot-api-linux-arm64-musl`, and
       `@deerdaily/bot-api-darwin-x64`.
-- [ ] Exercise the OIDC auto-staging + npm 2FA approval flow on `main` (binary
-      build/smoke/stage -> npm 2FA batch approval -> publish draft GitHub
-      Release -> launcher stage -> npm 2FA approval). Private npm 2FA settings
-      are maintainer-reported; read-only checks cannot independently verify
-      those settings.
+- [ ] Exercise the OIDC auto-staging + npm 2FA approval flow (binary
+      build/smoke/stage on `main` -> npm 2FA batch approval -> publish draft
+      GitHub Release -> push launcher tag -> launcher stage -> npm 2FA
+      approval). Maintainers reported the private npm 2FA settings. Read-only
+      checks cannot independently verify them.
 - [ ] Publish the native packages and publish the launcher to npm using the
       release procedure. Then remove the pending-publication notes from both
       READMEs and update the architecture decision's status.

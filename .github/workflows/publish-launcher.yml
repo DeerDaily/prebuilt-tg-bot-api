@@ -1,33 +1,56 @@
 name: Publish launcher
 on:
   push:
-    branches: [main]
-    paths:
-      - packages/launcher/**
-      - scripts/build-npm.ts
-      - tsconfig.build.json
-      - tsconfig.json
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-build.[0-9]+"
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Validate and build only; skip npm staging
+        description: Validate without staging (required on main)
         required: false
         type: boolean
         default: false
-permissions:
-  contents: read
+permissions: {}
 concurrency:
   group: publish-launcher
   cancel-in-progress: false
 jobs:
   verify:
-    if: github.ref == 'refs/heads/main'
-    uses: ./.github/workflows/ci.yml
-    with:
-      os: '["ubuntu-24.04"]'
+    if: github.event_name == 'workflow_dispatch' || !github.event.deleted
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    steps:
+      - name: Require successful main CI for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_CREATED: ${{ github.event.created }}
+          DRY_RUN: ${{ inputs.dry_run == true }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push && "$TAG_CREATED" != true ]]; then
+            echo "::error::Moving a release tag cannot stage a launcher. Check pending npm stages and create a new version tag."
+            exit 1
+          fi
+
+          part='(0|[1-9][0-9]*)'
+          tag_pattern="^refs/tags/v${part}[.]${part}[.]${part}(-build[.]${part})?$"
+          if [[ ! "$GITHUB_REF" =~ $tag_pattern ]] &&
+             [[ "$GITHUB_REF:$DRY_RUN" != refs/heads/main:true ]]; then
+            echo "::error::Select a vX.Y.Z or vX.Y.Z-build.N tag or enable dry_run on main."
+            exit 1
+          fi
+
+          result=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f branch=main -f event=push -f head_sha="$GITHUB_SHA" \
+            --jq '.workflow_runs | max_by(.run_number) |
+              if .status == "completed" then .conclusion else .status // "missing" end')
+          if [[ "$result" != success ]]; then
+            echo "::error::main push CI for $GITHUB_SHA is $result. Re-run this workflow after CI passes."
+            exit 1
+          fi
   stage:
     needs: verify
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: read

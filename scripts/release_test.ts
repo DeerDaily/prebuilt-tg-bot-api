@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { readPackedPackages } from "./manifests.ts";
 import {
+  assertLauncherReleaseContext,
   assertMainReleaseContext,
   createDeterministicTarGz,
   createNpmStageWriter,
@@ -632,19 +633,22 @@ test("createDeterministicTarGz produces identical bytes regardless of input key 
   assert.deepEqual(first, second);
 });
 
-test("assertMainReleaseContext enforces CI, repo, main ref, SHA, forbidden tokens, and OIDC boundaries", () => {
-  const commit = "a".repeat(40);
-  const validEnv = (): NodeJS.ProcessEnv => ({
+function validEnv() {
+  return {
     CI: "true",
     GITHUB_ACTIONS: "true",
     GITHUB_REPOSITORY: "DeerDaily/prebuilt-tg-bot-api",
     GITHUB_REF: "refs/heads/main",
-    GITHUB_SHA: commit,
+    GITHUB_SHA: "a".repeat(40),
     ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.actions.githubusercontent.com",
     ACTIONS_ID_TOKEN_REQUEST_TOKEN: "oidc-request-token",
     GITHUB_SERVER_URL: "https://github.com",
     GITHUB_RUN_ID: "12345",
-  });
+  };
+}
+
+test("assertMainReleaseContext enforces CI, repo, main ref, SHA, forbidden tokens, and OIDC boundaries", () => {
+  const commit = validEnv().GITHUB_SHA;
   const expected = {
     commit,
     runUrl:
@@ -692,6 +696,52 @@ test("assertMainReleaseContext enforces CI, repo, main ref, SHA, forbidden token
       assert.throws(
         () => assertMainReleaseContext(dryRun, { ...validEnv(), ...overrides }),
         pattern,
+      );
+    }
+  }
+});
+
+test("launcher staging requires the exact version tag, with main allowed only for dry runs", () => {
+  const main = validEnv();
+  assert.throws(
+    () =>
+      assertLauncherReleaseContext("01.0.0", false, {
+        ...main,
+        GITHUB_REF: "refs/tags/v01.0.0",
+      }),
+    /canonical/,
+  );
+  const env = { ...main, GITHUB_REF: "refs/tags/v0.1.0" };
+  assert.equal(
+    assertLauncherReleaseContext("0.1.0", true, main).commit,
+    env.GITHUB_SHA,
+  );
+  assert.throws(
+    () => assertLauncherReleaseContext("0.1.0", false, main),
+    /refs\/tags\/v0\.1\.0/,
+  );
+  for (const dryRun of [true, false]) {
+    assert.equal(
+      assertLauncherReleaseContext("0.1.0", dryRun, env).commit,
+      env.GITHUB_SHA,
+    );
+    assert.throws(
+      () => assertMainReleaseContext(dryRun, env),
+      /refs\/heads\/main/,
+    );
+    for (const ref of [
+      "refs/heads/v0.1.0",
+      "refs/tags/binaries-v0.1.0",
+      "refs/tags/launcher-v0.1.0",
+      "refs/tags/v0.1.1",
+    ]) {
+      assert.throws(
+        () =>
+          assertLauncherReleaseContext("0.1.0", dryRun, {
+            ...env,
+            GITHUB_REF: ref,
+          }),
+        /refs\/tags\/v0\.1\.0/,
       );
     }
   }

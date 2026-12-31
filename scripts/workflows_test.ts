@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import process from "node:process";
 import { test } from "node:test";
 import { parse, stringify } from "yaml";
+import { runCommand } from "./command.ts";
 import { assertHostTarget, TARGETS } from "./targets.ts";
 
 const BUILD_WORKFLOW_PATH = ".github/workflows/build-binaries.yml";
@@ -469,4 +470,116 @@ test("assertHostTarget validates matching, mismatching, missing, and unsupported
       process.env.BOT_API_TARGET = previous;
     }
   }
+});
+
+async function readLauncherWorkflow() {
+  return parse(
+    await readFile(".github/workflows/publish-launcher.yml", "utf8"),
+    {
+      uniqueKeys: true,
+    },
+  );
+}
+
+test("launcher staging requires a read-only CI check with no failure overrides", async () => {
+  const workflow = await readLauncherWorkflow();
+  const { verify, stage } = workflow.jobs;
+  assert.deepEqual(workflow.on.push.tags, [
+    "v[0-9]+.[0-9]+.[0-9]+",
+    "v[0-9]+.[0-9]+.[0-9]+-build.[0-9]+",
+  ]);
+  assert.deepEqual(workflow.permissions, {});
+  assert.deepEqual(verify.permissions, { actions: "read" });
+  assertJobNoFailureSuppression(verify, "jobs.verify");
+  assert.ok(needsOf(stage.needs).includes("verify"));
+  assert.equal(stage.if, undefined);
+  assert.equal(
+    verify.if,
+    "github.event_name == 'workflow_dispatch' || !github.event.deleted",
+  );
+  assert.equal(verify.steps[0].env.TAG_CREATED, `\${{ github.event.created }}`);
+});
+
+test("launcher verification checks the latest push CI once for eligible refs", {
+  skip: process.platform === "win32",
+}, async () => {
+  const { verify } = (await readLauncherWorkflow()).jobs;
+  const sha = "a".repeat(40);
+  const request = `api --method GET repos/owner/repo/actions/workflows/ci.yml/runs -f branch=main -f event=push -f head_sha=${sha} --jq`;
+  // Record the request and apply the workflow's final --jq argument to an offline response.
+  const script = `gh() {
+    echo "\${@:1:$#-1}" >&2
+    [[ -n "$RESPONSE" ]] || return 22
+    jq -r "\${!#}" <<< "$RESPONSE"
+  }
+  ${verify.steps[0].run}`;
+  const success = { run_number: 1, status: "completed", conclusion: "success" };
+  const check = (ref: string, env: Record<string, string> = {}) =>
+    runCommand("bash", ["-e", "-c", script], {
+      env: {
+        GITHUB_REPOSITORY: "owner/repo",
+        GITHUB_SHA: sha,
+        GITHUB_REF: ref,
+        GITHUB_EVENT_NAME: "workflow_dispatch",
+        TAG_CREATED: "",
+        DRY_RUN: "false",
+        RESPONSE: JSON.stringify({ workflow_runs: [success] }),
+        ...env,
+      },
+    });
+
+  const tag = "refs/tags/v0.1.0";
+  for (const ref of [tag, `${tag}-build.1`]) {
+    for (const result of [
+      await check(ref, { GITHUB_EVENT_NAME: "push", TAG_CREATED: "true" }),
+      await check(ref),
+    ]) {
+      assert.equal(result.code, 0, result.stdout);
+      assert.equal(result.stderr.trim(), request);
+    }
+    const moved = await check(ref, {
+      GITHUB_EVENT_NAME: "push",
+      TAG_CREATED: "false",
+    });
+    assert.notEqual(moved.code, 0);
+    assert.match(moved.stdout, /Moving a release tag/);
+    assert.equal(moved.stderr, "");
+  }
+
+  const dry = await check("refs/heads/main", { DRY_RUN: "true" });
+  assert.equal(dry.code, 0, dry.stdout);
+  assert.equal(dry.stderr.trim(), request);
+  for (const ref of [
+    "refs/heads/main",
+    "refs/tags/launcher-v0.1.0",
+    "refs/tags/binaries-v10.3.0",
+    "refs/tags/v01.0.0",
+    "refs/tags/v1.0.0-build.01",
+  ]) {
+    const rejected = await check(ref);
+    assert.notEqual(rejected.code, 0, ref);
+    assert.equal(rejected.stderr, "", ref);
+  }
+
+  for (const [expected, runs] of [
+    [
+      "failure",
+      [success, { ...success, run_number: 2, conclusion: "failure" }],
+    ],
+    [
+      "in_progress",
+      [{ run_number: 1, status: "in_progress", conclusion: null }],
+    ],
+    ["missing", []],
+  ] as const) {
+    const result = await check(tag, {
+      RESPONSE: JSON.stringify({ workflow_runs: runs }),
+    });
+    assert.notEqual(result.code, 0);
+    assert.equal(result.stderr.trim(), request);
+    assert.ok(result.stdout.includes(expected), result.stdout);
+  }
+  const apiError = await check(tag, { RESPONSE: "" });
+  assert.notEqual(apiError.code, 0);
+  assert.equal(apiError.stderr.trim(), request);
 });
